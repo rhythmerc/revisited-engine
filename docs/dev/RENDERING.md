@@ -79,6 +79,23 @@ textures). The code compiles against 3.2 (guarded by
 Android all fetch `release-3.4.12` (`cmake/Dependencies.cmake`); the VR builds
 take a pinned commit of SDL's 3.6 development branch ([VR](VR.md#building)).
 
+## Multiview
+
+The VR builds' SDL carries `cmake/patches/sdl-main-gpu-multiview.patch`: on Vulkan a render pass can draw into
+several layers of its targets at once, every draw run once per view (a headset's two eyes in one pass).
+
+- The device is created with the Vulkan 1.1 `multiview` feature (`SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER`:
+  `SDL_GPUVulkanOptions` with API 1.1 or later and a `VkPhysicalDeviceVulkan11Features` with `multiview` set);
+  `SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER` is then 4, else 1.
+- Targets are 2D array textures of at least as many layers as views (color, resolve and depth; multisampled arrays
+  are allowed on Vulkan), drawn from layer 0.
+- `SDL_BeginGPURenderPassWithViews(..., view_count)` begins the pass; its pipelines are created with
+  `SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VIEW_COUNT_NUMBER` = the same count. Vertex shaders read `gl_ViewIndex`
+  (`GL_EXT_multiview`).
+- The other drivers have no multiview: the call fails.
+
+`tools/multiview_check` checks it without a window or a headset.
+
 ## Fallback
 
 `GpuContext::create` returns nullptr, and the app logs it and continues
