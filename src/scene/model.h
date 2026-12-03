@@ -159,6 +159,10 @@ struct Texture {
     Texels rgba; // RGBA8 row-major (copies share the texels: scene/texels.h)
     bool clamp_u = false, clamp_v = false;
     bool no_mips = false; // sampled from the full-size image only (GS MXL 0): tyres, car bodies
+    // Drawn alpha-tested at this threshold (0..1; < 0: not): each smaller mip level's alpha is scaled so the share of
+    // its texels above the threshold stays the full-size picture's, and a fence or a leaf keeps its cover in the
+    // distance instead of thinning out.
+    float alpha_test = -1;
     // The game samples it point-filtered (its Tex1 record's TEX1: MMAG NEAREST): no texel's colour
     // spreads into its neighbours there (gtm1 cut-out copies rely on it). Texture pack pictures: false.
     bool nearest = false;

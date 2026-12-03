@@ -212,8 +212,9 @@ public:
     // race: 3,674 uploads, 839 distinct), and the Galaxy A15's Mali driver spends ~185 KB of
     // memory on every texture object besides its texels. New ones upload with `up`.
     // `hash` (when known): texel_hash of the width x height texels.
+    // `alpha_test`: as Uploader::texture_rgba's (the same texels with another threshold are another texture).
     SDL_GPUTexture* acquire_texture(Uploader& up, u32 width, u32 height, const u32* rgba,
-                                    const std::array<u64, 2>* hash = nullptr);
+                                    const std::array<u64, 2>* hash = nullptr, float alpha_test = -1);
     // Drops a hold from acquire_texture; other textures are released outright.
     void release_texture(SDL_GPUTexture* texture);
     // Before rewriting a texture's texels: takes it out of the sharing when the caller is its
@@ -288,6 +289,7 @@ private:
     struct TextureKey {
         u32 width, height;
         u64 hash[2]; // two independent 64-bit hashes of the texels
+        int alpha_test; // the threshold in 1/65536ths, -1 none
         auto operator<=>(const TextureKey&) const = default;
     };
     struct SharedTexture {
@@ -343,10 +345,12 @@ class Uploader {
 public:
     explicit Uploader(SDL_GPUDevice* device);
     SDL_GPUBuffer* buffer(SDL_GPUBufferUsageFlags usage, const void* data, u32 size);
-    SDL_GPUTexture* texture_rgba(u32 width, u32 height, const u32* rgba, bool mipmaps);
+    // alpha_test (>= 0): mip levels keep the share of texels above it (scene::Texture::alpha_test).
+    SDL_GPUTexture* texture_rgba(u32 width, u32 height, const u32* rgba, bool mipmaps, float alpha_test = -1);
     // New texels for a texture made by texture_rgba (same size and mipmaps). cycle: frames
     // still drawing keep the old texels.
-    void update_rgba(SDL_GPUTexture* texture, u32 width, u32 height, const u32* rgba, bool mipmaps, bool cycle);
+    void update_rgba(SDL_GPUTexture* texture, u32 width, u32 height, const u32* rgba, bool mipmaps, bool cycle,
+                     float alpha_test = -1);
     bool submit();
 
 private:

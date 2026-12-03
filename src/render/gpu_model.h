@@ -83,6 +83,7 @@ public:
         SDL_GPUTexture* texture = nullptr;
         bool clamp_u = false, clamp_v = false;
         bool no_mips = false; // scene::Texture::no_mips
+        float alpha_test = -1; // scene::Texture::alpha_test
         u32 width = 0, height = 0;
     };
 

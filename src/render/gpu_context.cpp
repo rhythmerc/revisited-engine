@@ -804,16 +804,17 @@ SDL_GPUGraphicsPipeline* GpuContext::create_pipeline(const PipelineKey& key) {
     return p;
 }
 
-SDL_GPUTexture* GpuContext::acquire_texture(Uploader& up, u32 w, u32 h, const u32* rgba, const std::array<u64, 2>* known) {
+SDL_GPUTexture* GpuContext::acquire_texture(Uploader& up, u32 w, u32 h, const u32* rgba, const std::array<u64, 2>* known,
+                                            float alpha_test) {
     if (w == 0 || h == 0) return nullptr;
     // A 128-bit content key over the texels.
     const std::array<u64, 2> hash = known ? *known : texel_hash(rgba, size_t(w) * h);
-    TextureKey key{w, h, {hash[0], hash[1]}};
+    TextureKey key{w, h, {hash[0], hash[1]}, alpha_test < 0 ? -1 : int(std::lround(std::min(alpha_test, 1.0f) * 65536.0f))};
     if (auto it = textures_by_key_.find(key); it != textures_by_key_.end()) {
         ++shared_textures_[it->second].holders;
         return it->second;
     }
-    SDL_GPUTexture* t = up.texture_rgba(w, h, rgba, true);
+    SDL_GPUTexture* t = up.texture_rgba(w, h, rgba, true, alpha_test);
     if (t) {
         textures_by_key_[key] = t;
         shared_textures_[t] = {key, 1};
@@ -940,7 +941,35 @@ std::vector<u32> half_size(const u32* rgba, u32 w, u32 h) {
     return out;
 }
 
-SDL_GPUTexture* Uploader::texture_rgba(u32 w, u32 h, const u32* rgba, bool mipmaps) {
+// The share of texels whose alpha is over `ref` (0..255 scale), as a count.
+static size_t count_over(const u32* rgba, size_t n, float ref) {
+    size_t over = 0;
+    for (size_t i = 0; i < n; ++i) over += float(rgba[i] >> 24) > ref;
+    return over;
+}
+
+// A mip level's alpha scaled so `want` of its texels are over `ref` (0..255): the level's alpha value at that rank
+// becomes just over the threshold. Left alone when no texel, or every one, should be over it.
+static void keep_cover(std::vector<u32>& level, size_t want, float ref) {
+    const size_t n = level.size();
+    if (want == 0 || want >= n || ref <= 0) return;
+    size_t histogram[256] = {};
+    for (u32 c : level) ++histogram[c >> 24];
+    size_t over = 0;
+    int at = 255; // the least alpha among the `want` largest
+    for (; at > 0; --at) {
+        over += histogram[at];
+        if (over >= want) break;
+    }
+    if (at == 0) return;
+    const float scale = ref / (float(at) - 0.5f);
+    for (u32& c : level) {
+        const u32 a = u32(std::min(255.0f, std::floor(float(c >> 24) * scale + 0.5f)));
+        c = (c & 0x00FFFFFFu) | a << 24;
+    }
+}
+
+SDL_GPUTexture* Uploader::texture_rgba(u32 w, u32 h, const u32* rgba, bool mipmaps, float alpha_test) {
     if (w == 0 || h == 0) return nullptr;
     SDL_GPUTextureCreateInfo ti{};
     ti.type = SDL_GPU_TEXTURETYPE_2D;
@@ -953,20 +982,31 @@ SDL_GPUTexture* Uploader::texture_rgba(u32 w, u32 h, const u32* rgba, bool mipma
     SDL_GPUTexture* tex = SDL_CreateGPUTexture(device_, &ti);
     if (!tex) return nullptr;
     note_gpu_submits(device_, 1); // Vulkan: a submit that sets the texture's layout
-    update_rgba(tex, w, h, rgba, mipmaps, false);
+    update_rgba(tex, w, h, rgba, mipmaps, false, alpha_test);
     return tex;
 }
 
-void Uploader::update_rgba(SDL_GPUTexture* tex, u32 w, u32 h, const u32* rgba, bool mipmaps, bool cycle) {
+void Uploader::update_rgba(SDL_GPUTexture* tex, u32 w, u32 h, const u32* rgba, bool mipmaps, bool cycle, float alpha_test) {
     pending_.push_back({nullptr, tex, stage(rgba, w * h * 4), w * h * 4, w, h, 0, cycle});
     if (!mipmaps) return;
-    std::vector<u32> level;
+    // With an alpha test, each level is made from the one above as it was before its alpha was scaled (`level`), and
+    // the scaled copy (`shown`) is what is uploaded.
+    const float ref = alpha_test * 255.0f;
+    const double cover = alpha_test >= 0 ? double(count_over(rgba, size_t(w) * h, ref)) / double(size_t(w) * h) : 0;
+    std::vector<u32> level, above_copy, shown;
     const u32* above = rgba;
     for (u32 i = 1, n = mip_levels(w, h); i < n; ++i) {
         level = half_size(above, w, h);
         w = std::max(1u, w / 2), h = std::max(1u, h / 2);
-        pending_.push_back({nullptr, tex, stage(level.data(), w * h * 4), w * h * 4, w, h, i, false});
-        above = level.data();
+        const u32* upload = level.data();
+        if (alpha_test >= 0) {
+            shown = level;
+            keep_cover(shown, size_t(std::llround(cover * double(shown.size()))), ref);
+            upload = shown.data();
+        }
+        pending_.push_back({nullptr, tex, stage(upload, w * h * 4), w * h * 4, w, h, i, false});
+        above_copy.swap(level);
+        above = above_copy.data();
     }
 }
 

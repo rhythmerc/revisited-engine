@@ -141,6 +141,7 @@ GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometr
         ti.clamp_u = t.clamp_u;
         ti.clamp_v = t.clamp_v;
         ti.no_mips = t.no_mips;
+        ti.alpha_test = t.alpha_test;
         textures_.push_back(ti);
     }
     if (DeferredUploads* d = DeferredUploads::current()) { // (uploaded later, by run() on the GPU's thread)
@@ -171,7 +172,7 @@ void GpuModel::upload(const std::vector<scene::Vertex>& vertices, const std::vec
             // (texels that are exactly the picture: their hash, made once for every model sharing them)
             const std::array<u64, 2> hash = t.rgba.size() == size_t(t.width) * t.height ? t.rgba.hash()
                                                                                        : texel_hash(t.rgba.data(), size_t(t.width) * t.height);
-            textures_[k].texture = ctx_->acquire_texture(up, t.width, t.height, t.rgba.data(), &hash);
+            textures_[k].texture = ctx_->acquire_texture(up, t.width, t.height, t.rgba.data(), &hash, t.alpha_test);
             textures_[k].width = t.width, textures_[k].height = t.height;
         }
         if (!textures_[k].texture) LOG_WARN("Texture '%s' (%ux%u) not uploaded", t.name.c_str(), t.width, t.height);
@@ -232,8 +233,8 @@ bool GpuModel::update_textures(const std::vector<TextureUpdate>& updates) {
             continue;
         }
         if (ctx_->take_texture(t->texture)) {
-            up.update_rgba(t->texture, t->width, t->height, u.rgba->data(), true, true);
-        } else if (SDL_GPUTexture* own = up.texture_rgba(t->width, t->height, u.rgba->data(), true)) {
+            up.update_rgba(t->texture, t->width, t->height, u.rgba->data(), true, true, t->alpha_test);
+        } else if (SDL_GPUTexture* own = up.texture_rgba(t->width, t->height, u.rgba->data(), true, t->alpha_test)) {
             ctx_->release_texture(t->texture); // other models keep drawing the shared texels
             t->texture = own;
         } else {
