@@ -45,6 +45,7 @@ struct Chain {
     int w = 0, h = 0;
     u32 acquired = 0;
     bool held = false;
+    bool foveated = false; // its images have density maps from the runtime (XR_FB_foveation_vulkan)
 };
 
 // Controllers (xr_input.cpp).
@@ -88,6 +89,21 @@ struct Session::Impl {
     PFN_xrGetDisplayRefreshRateFB xrGetDisplayRefreshRateFB = nullptr;
     // XR_EXT_performance_settings (optional)
     PFN_xrPerfSettingsSetPerformanceLevelEXT xrPerfSettingsSetPerformanceLevelEXT = nullptr;
+    // XR_FB_foveation with its configuration, XR_FB_foveation_vulkan and XR_FB_swapchain_update_state (optional, all
+    // four): the eye image's density maps
+    PFN_xrCreateFoveationProfileFB xrCreateFoveationProfileFB = nullptr;
+    PFN_xrDestroyFoveationProfileFB xrDestroyFoveationProfileFB = nullptr;
+    PFN_xrUpdateSwapchainFB xrUpdateSwapchainFB = nullptr;
+    bool foveation = false;  // the runtime and the device have it
+    bool foveated = false;   // the eye image has density maps (Session::foveated)
+    int foveation_level = 0; // the level its profile has
+    // XR_FB_space_warp (optional): motion vectors and depth with the eyes (Session::space_warp_targets)
+    bool space_warp = false;
+    int warp_w = 0, warp_h = 0; // the runtime's recommended size
+    SDL_GPUTextureFormat warp_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    Chain motion, warp_depth;   // two layers each, made on first use
+    bool warp_frame = false;    // this frame's motion and depth images are acquired
+    float warp_z0 = 0, warp_z1 = 0; // metres at depth 0 and at depth 1
     std::vector<float> rates;
     float rate = 72;
     // XR_VALVE_frame_controller_interaction (optional): Steam Frame controllers' own bindings
@@ -131,7 +147,12 @@ struct Session::Impl {
 
     bool check(XrResult r, const char* what) const;
     bool load_functions();
-    bool make_chain(Chain& c, int w, int h, u32 layers = 1);
+    // A swapchain of the eyes' format (else `format`) for colour targets (else `usage`); `next` chained to its create info.
+    bool make_chain(Chain& c, int w, int h, u32 layers = 1, SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID,
+                    XrSwapchainUsageFlags usage = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT, const void* next = nullptr);
+    bool acquire(Chain& c);
+    void release(Chain& c);
+    void apply_foveation(int level); // the eye image's profile at this level (0..3)
     void release_chain(Chain& c);
     bool make_space(XrReferenceSpaceType type, const XrPosef& pose, XrSpace& out);
     SDL_GPUGraphicsPipeline* canvas_pipeline(SDL_GPUTextureFormat target, bool premultiplied);

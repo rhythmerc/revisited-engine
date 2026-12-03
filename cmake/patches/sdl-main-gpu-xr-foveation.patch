@@ -1,0 +1,702 @@
+SDL main (the VR builds' SDL), after sdl-main-gpu-multiview.patch: XR rendering helpers in SDL_GPU's Vulkan driver.
+- Fragment density maps (foveation): VK_EXT_fragment_density_map enabled when the device has it
+  (SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN). An XR swapchain created with XR_FB_foveation's
+  fragment-density-map flag keeps each image's map from the runtime (XR_FB_foveation_vulkan).
+  SDL_UseGPUXRFragmentDensityMap gives the next render pass that map; pipelines for such passes are made with
+  SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN.
+- XR swapchains with XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT give depth targets (XR_FB_space_warp's depth).
+Applied by cmake/Dependencies.cmake after sdl-main-gpu-multiview.patch.
+
+diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
+index 56f8ec5..fc32042 100644
+--- a/include/SDL3/SDL_gpu.h
++++ b/include/SDL3/SDL_gpu.h
+@@ -2628,6 +2628,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
+ 
+ #define SDL_PROP_GPU_DEVICE_NAME_STRING               "SDL.gpu.device.name"
+ #define SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER          "SDL.gpu.device.max_views"
++#define SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN "SDL.gpu.device.fragment_density_map"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING        "SDL.gpu.device.driver_name"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING     "SDL.gpu.device.driver_version"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING        "SDL.gpu.device.driver_info"
+@@ -2891,6 +2892,16 @@ extern SDL_DECLSPEC SDL_GPUGraphicsPipeline * SDLCALL SDL_CreateGPUGraphicsPipel
+  */
+ #define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VIEW_COUNT_NUMBER "SDL.gpu.graphicspipeline.create.view_count"
+ 
++/**
++ * True for a graphics pipeline bound in render passes shaded at the density of
++ * a fragment density map (SDL_UseGPUXRFragmentDensityMap); such passes bind
++ * only such pipelines. Only on a device whose
++ * SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN is true.
++ *
++ * \since This property is available in the foveation patch.
++ */
++#define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN "SDL.gpu.graphicspipeline.create.fragment_density_map"
++
+ /**
+  * Creates a sampler object to be used when binding textures in a graphics
+  * workflow.
+diff --git a/include/SDL3/SDL_openxr.h b/include/SDL3/SDL_openxr.h
+index 6405ed2..76a2e65 100644
+--- a/include/SDL3/SDL_openxr.h
++++ b/include/SDL3/SDL_openxr.h
+@@ -177,6 +177,29 @@ extern SDL_DECLSPEC XrResult SDLCALL SDL_CreateGPUXRSwapchain(
+  */
+ extern SDL_DECLSPEC XrResult SDLCALL SDL_DestroyGPUXRSwapchain(SDL_GPUDevice *device, XrSwapchain swapchain, SDL_GPUTexture **swapchainImages);
+ 
++/**
++ * Shades the next render pass begun on a command buffer at the density of the
++ * fragment density map the runtime gave with an XR swapchain image (foveation:
++ * fewer fragments towards the edges).
++ *
++ * The swapchain was created by SDL_CreateGPUXRSwapchain with an
++ * XrSwapchainCreateInfoFoveationFB that has
++ * XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB in its `next`
++ * chain (XR_FB_foveation_vulkan), on a device whose
++ * SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN is true (Vulkan with
++ * VK_EXT_fragment_density_map). The pass's targets are the image's size, its
++ * view count the image's layers (or 1); its pipelines are created with
++ * SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN.
++ *
++ * \param command_buffer a command buffer.
++ * \param xr_image one of the swapchain's images (the one acquired).
++ * \returns true on success, false when the image has no density map (call
++ *          SDL_GetError() for more information).
++ *
++ * \since This function is available in the foveation patch.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_UseGPUXRFragmentDensityMap(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *xr_image);
++
+ /**
+  * Dynamically load the OpenXR loader.
+  *
+diff --git a/src/dynapi/SDL_dynapi_overrides.h b/src/dynapi/SDL_dynapi_overrides.h
+index 6e2d3aa..7c31169 100644
+--- a/src/dynapi/SDL_dynapi_overrides.h
++++ b/src/dynapi/SDL_dynapi_overrides.h
+@@ -46,6 +46,7 @@
+ #define SDL_BeginGPUCopyPass SDL_BeginGPUCopyPass_REAL
+ #define SDL_BeginGPURenderPass SDL_BeginGPURenderPass_REAL
+ #define SDL_BeginGPURenderPassWithViews SDL_BeginGPURenderPassWithViews_REAL
++#define SDL_UseGPUXRFragmentDensityMap SDL_UseGPUXRFragmentDensityMap_REAL
+ #define SDL_BindAudioStream SDL_BindAudioStream_REAL
+ #define SDL_BindAudioStreams SDL_BindAudioStreams_REAL
+ #define SDL_BindGPUComputePipeline SDL_BindGPUComputePipeline_REAL
+diff --git a/src/dynapi/SDL_dynapi_procs.h b/src/dynapi/SDL_dynapi_procs.h
+index 1981e6d..0167603 100644
+--- a/src/dynapi/SDL_dynapi_procs.h
++++ b/src/dynapi/SDL_dynapi_procs.h
+@@ -1356,3 +1356,4 @@ SDL_DYNAPI_PROC(char*,SDL_EncodeURL,(const char *a,const char *b),(a,b),return)
+ SDL_DYNAPI_PROC(bool,SDL_SetRenderHDRHeadroom,(SDL_Renderer *a,float b),(a,b),return)
+ SDL_DYNAPI_PROC(bool,SDL_GetRenderHDRHeadroom,(SDL_Renderer *a,float *b),(a,b),return)
+ SDL_DYNAPI_PROC(SDL_GPURenderPass*,SDL_BeginGPURenderPassWithViews,(SDL_GPUCommandBuffer *a, const SDL_GPUColorTargetInfo *b, Uint32 c, const SDL_GPUDepthStencilTargetInfo *d, Uint32 e),(a,b,c,d,e),return)
++SDL_DYNAPI_PROC(bool,SDL_UseGPUXRFragmentDensityMap,(SDL_GPUCommandBuffer *a, SDL_GPUTexture *b),(a,b),return)
+diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+index 05ecc7c..ce9c544 100644
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -3737,6 +3737,25 @@ SDL_GPUTextureFormat* SDL_GetGPUXRSwapchainFormats(
+     return device->GetXRSwapchainFormats(device->driverData, session, num_formats);
+ }
+ 
++bool SDL_UseGPUXRFragmentDensityMap(
++    SDL_GPUCommandBuffer *command_buffer,
++    SDL_GPUTexture *xr_image)
++{
++    CHECK_PARAM(command_buffer == NULL) {
++        SDL_InvalidParamError("command_buffer");
++        return false;
++    }
++    CHECK_PARAM(xr_image == NULL) {
++        SDL_InvalidParamError("xr_image");
++        return false;
++    }
++    if (COMMAND_BUFFER_DEVICE->UseXRFragmentDensityMap == NULL) {
++        SDL_SetError("This GPU device has no fragment density maps");
++        return false;
++    }
++    return COMMAND_BUFFER_DEVICE->UseXRFragmentDensityMap(command_buffer, xr_image);
++}
++
+ XrResult SDL_CreateGPUXRSwapchain(
+     SDL_GPUDevice *device,
+     XrSession session,
+diff --git a/src/gpu/SDL_sysgpu.h b/src/gpu/SDL_sysgpu.h
+index c7c12f7..dd1b789 100644
+--- a/src/gpu/SDL_sysgpu.h
++++ b/src/gpu/SDL_sysgpu.h
+@@ -791,6 +791,11 @@ struct SDL_GPUDevice
+         Uint32 numColorTargets,
+         const SDL_GPUDepthStencilTargetInfo *depthStencilTargetInfo);
+ 
++    // The next render pass's fragment density map (SDL_UseGPUXRFragmentDensityMap); NULL for drivers without it.
++    bool (*UseXRFragmentDensityMap)(
++        SDL_GPUCommandBuffer *commandBuffer,
++        SDL_GPUTexture *xrImage);
++
+     // Multiview (SDL_BeginGPURenderPassWithViews); NULL for drivers without it.
+     void (*BeginRenderPassWithViews)(
+         SDL_GPUCommandBuffer *commandBuffer,
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index 68d6ae9..97f2124 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -89,6 +89,8 @@ typedef struct VulkanExtensions
+     Uint8 EXT_texture_compression_astc_hdr;
+     // Only used to keep AMD's Windows driver out of exclusive fullscreen
+     Uint8 EXT_full_screen_exclusive;
++    // Render passes shaded at a density from a map (an OpenXR runtime's foveation)
++    Uint8 EXT_fragment_density_map;
+ } VulkanExtensions;
+ 
+ // Defines
+@@ -648,6 +650,9 @@ struct VulkanTexture
+     bool markedForDestroy; // so that defrag doesn't double-free
+     bool externallyManaged; // true for XR swapchain images
+     SDL_AtomicInt referenceCount;
++    // An XR swapchain image's fragment density map from the runtime (XR_FB_foveation_vulkan), or NULL: owned here.
++    // Only fullView is made (all its layers); it stays in VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT.
++    VulkanTextureContainer *densityMap;
+ };
+ 
+ struct VulkanTextureContainer
+@@ -938,6 +943,7 @@ typedef struct CommandPoolHashTableKey
+ typedef struct RenderPassHashTableKey
+ {
+     Uint32 viewCount;
++    VkFormat densityMapFormat; // VK_FORMAT_UNDEFINED: no fragment density map
+     RenderPassColorTargetDescription colorTargetDescriptions[MAX_COLOR_TARGET_BINDINGS];
+     Uint32 numColorTargets;
+     VkFormat resolveTargetFormats[MAX_COLOR_TARGET_BINDINGS];
+@@ -958,6 +964,7 @@ typedef struct FramebufferHashTableKey
+     VkImageView resolveAttachmentViews[MAX_COLOR_TARGET_BINDINGS];
+     Uint32 numResolveAttachments;
+     VkImageView depthStencilAttachmentView;
++    VkImageView densityMapView; // VK_NULL_HANDLE: none
+     Uint32 width;
+     Uint32 height;
+ } FramebufferHashTableKey;
+@@ -1010,6 +1017,9 @@ typedef struct VulkanCommandBuffer
+     VulkanTextureUsageMode multiviewAttachmentModes[(2 * MAX_COLOR_TARGET_BINDINGS + 1) * (VULKAN_MAX_VIEWS - 1)];
+     Uint32 multiviewAttachmentSubresourceCount;
+ 
++    // The fragment density map of the next render pass begun (SDL_UseGPUXRFragmentDensityMap), or NULL
++    VulkanTexture *nextDensityMap;
++
+     // Dynamic state
+ 
+     VkViewport currentViewport;
+@@ -1184,6 +1194,7 @@ struct VulkanRenderer
+     VulkanExtensions supports;
+     bool supportsDebugUtils;
+     bool multiviewEnabled; // the device was created with the Vulkan 1.1 multiview feature
++    bool fragmentDensityMapEnabled; // VK_EXT_fragment_density_map enabled (SDL_UseGPUXRFragmentDensityMap)
+     bool supportsColorspace;
+     bool supportsPhysicalDeviceProperties2;
+     bool supportsPortabilityEnumeration;
+@@ -3107,7 +3118,7 @@ static bool SDLCALL CheckOneFramebufferForRemoval(void *userdata, const SDL_Hash
+             remove = true;
+         }
+     }
+-    if (key->depthStencilAttachmentView == view) {
++    if (key->depthStencilAttachmentView == view || key->densityMapView == view) {
+         remove = true;
+     }
+ 
+@@ -3619,6 +3630,7 @@ static Uint32 SDLCALL VULKAN_INTERNAL_RenderPassHashFunction(void *userdata, con
+ 
+     result = result * hashFactor + hashTableKey->sampleCount;
+     result = result * hashFactor + hashTableKey->viewCount;
++    result = result * hashFactor + (Uint32)hashTableKey->densityMapFormat;
+ 
+     return result;
+ }
+@@ -3640,6 +3652,10 @@ static bool SDLCALL VULKAN_INTERNAL_RenderPassHashKeyMatch(void *userdata, const
+         return 0;
+     }
+ 
++    if (a->densityMapFormat != b->densityMapFormat) {
++        return 0;
++    }
++
+     if (a->viewCount != b->viewCount) {
+         return 0;
+     }
+@@ -3718,6 +3734,7 @@ static Uint32 SDLCALL VULKAN_INTERNAL_FramebufferHashFunction(void *userdata, co
+     }
+ 
+     result = result * hashFactor + (Uint32)(uintptr_t)hashTableKey->depthStencilAttachmentView;
++    result = result * hashFactor + (Uint32)(uintptr_t)hashTableKey->densityMapView;
+     result = result * hashFactor + hashTableKey->width;
+     result = result * hashFactor + hashTableKey->height;
+ 
+@@ -3753,6 +3770,10 @@ static bool SDLCALL VULKAN_INTERNAL_FramebufferHashKeyMatch(void *userdata, cons
+         return 0;
+     }
+ 
++    if (a->densityMapView != b->densityMapView) {
++        return 0;
++    }
++
+     if (a->width != b->width) {
+         return 0;
+     }
+@@ -6217,17 +6238,51 @@ static void VULKAN_INTERNAL_SetRenderPassViews(
+     renderPassCreateInfo->pNext = multiviewCreateInfo;
+ }
+ 
++// Appends a fragment density map attachment (the last one) to a render pass: read where the runtime left it,
++// in VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT, and left there.
++static void VULKAN_INTERNAL_SetRenderPassDensityMap(
++    VkRenderPassCreateInfo *renderPassCreateInfo,
++    VkRenderPassFragmentDensityMapCreateInfoEXT *densityMapCreateInfo,
++    VkAttachmentDescription *attachmentDescriptions,
++    Uint32 *attachmentDescriptionCount,
++    VkFormat densityMapFormat)
++{
++    if (densityMapFormat == VK_FORMAT_UNDEFINED) {
++        return;
++    }
++    VkAttachmentDescription *d = &attachmentDescriptions[*attachmentDescriptionCount];
++    SDL_zerop(d);
++    d->format = densityMapFormat;
++    d->samples = VK_SAMPLE_COUNT_1_BIT;
++    d->loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++    d->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++    d->stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++    d->stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++    d->initialLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
++    d->finalLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
++    SDL_zerop(densityMapCreateInfo);
++    densityMapCreateInfo->sType = VK_STRUCTURE_TYPE_RENDER_PASS_FRAGMENT_DENSITY_MAP_CREATE_INFO_EXT;
++    densityMapCreateInfo->pNext = renderPassCreateInfo->pNext;
++    densityMapCreateInfo->fragmentDensityMapAttachment.attachment = *attachmentDescriptionCount;
++    densityMapCreateInfo->fragmentDensityMapAttachment.layout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
++    renderPassCreateInfo->pNext = densityMapCreateInfo;
++    *attachmentDescriptionCount += 1;
++    renderPassCreateInfo->attachmentCount = *attachmentDescriptionCount;
++}
++
+ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
+     VulkanRenderer *renderer,
+     const SDL_GPUColorTargetInfo *colorTargetInfos,
+     Uint32 numColorTargets,
+     const SDL_GPUDepthStencilTargetInfo *depthStencilTargetInfo,
+-    Uint32 viewCount)
++    Uint32 viewCount,
++    VkFormat densityMapFormat)
+ {
++    VkRenderPassFragmentDensityMapCreateInfoEXT densityMapCreateInfo;
+     VkRenderPassMultiviewCreateInfo multiviewCreateInfo;
+     Uint32 viewMask;
+     VkResult vulkanResult;
+-    VkAttachmentDescription attachmentDescriptions[2 * MAX_COLOR_TARGET_BINDINGS + 1 /* depth */];
++    VkAttachmentDescription attachmentDescriptions[2 * MAX_COLOR_TARGET_BINDINGS + 2 /* depth, density map */];
+     VkAttachmentReference colorAttachmentReferences[MAX_COLOR_TARGET_BINDINGS];
+     VkAttachmentReference resolveReferences[MAX_COLOR_TARGET_BINDINGS];
+     VkAttachmentReference depthStencilAttachmentReference;
+@@ -6331,6 +6386,7 @@ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
+     renderPassCreateInfo.dependencyCount = 0;
+     renderPassCreateInfo.pDependencies = NULL;
+     VULKAN_INTERNAL_SetRenderPassViews(&renderPassCreateInfo, &multiviewCreateInfo, &viewMask, viewCount);
++    VULKAN_INTERNAL_SetRenderPassDensityMap(&renderPassCreateInfo, &densityMapCreateInfo, attachmentDescriptions, &attachmentDescriptionCount, densityMapFormat);
+ 
+     vulkanResult = renderer->vkCreateRenderPass(
+         renderer->logicalDevice,
+@@ -6347,11 +6403,13 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
+     VulkanRenderer *renderer,
+     SDL_GPUGraphicsPipelineTargetInfo targetInfo,
+     VkSampleCountFlagBits sampleCount,
+-    Uint32 viewCount)
++    Uint32 viewCount,
++    VkFormat densityMapFormat)
+ {
++    VkRenderPassFragmentDensityMapCreateInfoEXT densityMapCreateInfo;
+     VkRenderPassMultiviewCreateInfo multiviewCreateInfo;
+     Uint32 viewMask;
+-    VkAttachmentDescription attachmentDescriptions[MAX_COLOR_TARGET_BINDINGS + 1 /* depth */];
++    VkAttachmentDescription attachmentDescriptions[MAX_COLOR_TARGET_BINDINGS + 2 /* depth, density map */];
+     VkAttachmentReference colorAttachmentReferences[MAX_COLOR_TARGET_BINDINGS];
+     VkAttachmentReference depthStencilAttachmentReference;
+     SDL_GPUColorTargetDescription attachmentDescription;
+@@ -6427,6 +6485,7 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
+     renderPassCreateInfo.dependencyCount = 0;
+     renderPassCreateInfo.pDependencies = NULL;
+     VULKAN_INTERNAL_SetRenderPassViews(&renderPassCreateInfo, &multiviewCreateInfo, &viewMask, viewCount);
++    VULKAN_INTERNAL_SetRenderPassDensityMap(&renderPassCreateInfo, &densityMapCreateInfo, attachmentDescriptions, &attachmentDescriptionCount, densityMapFormat);
+ 
+     result = renderer->vkCreateRenderPass(
+         renderer->logicalDevice,
+@@ -6489,11 +6548,17 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
+         SDL_free(graphicsPipeline);
+         SET_STRING_ERROR_AND_RETURN("Multiview pipeline: the device has no multiview, or the view count is too large", NULL);
+     }
++    const bool densityMap = SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN, false);
++    if (densityMap && !renderer->fragmentDensityMapEnabled) {
++        SDL_free(graphicsPipeline);
++        SET_STRING_ERROR_AND_RETURN("Fragment density map pipeline: the device has no VK_EXT_fragment_density_map", NULL);
++    }
+     VkRenderPass transientRenderPass = VULKAN_INTERNAL_CreateTransientRenderPass(
+         renderer,
+         createinfo->target_info,
+         SDLToVK_SampleCount[createinfo->multisample_state.sample_count],
+-        viewCount == 0 ? 1 : viewCount);
++        viewCount == 0 ? 1 : viewCount,
++        densityMap ? VK_FORMAT_R8G8_UNORM : VK_FORMAT_UNDEFINED);
+ 
+     // Dynamic state
+ 
+@@ -7364,7 +7429,8 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
+     const SDL_GPUColorTargetInfo *colorTargetInfos,
+     Uint32 numColorTargets,
+     const SDL_GPUDepthStencilTargetInfo *depthStencilTargetInfo,
+-    Uint32 viewCount)
++    Uint32 viewCount,
++    VkFormat densityMapFormat)
+ {
+     VulkanRenderPassHashTableValue *renderPassWrapper = NULL;
+     VkRenderPass renderPassHandle;
+@@ -7393,6 +7459,7 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
+ 
+     key.numColorTargets = numColorTargets;
+     key.viewCount = viewCount;
++    key.densityMapFormat = densityMapFormat;
+ 
+     if (depthStencilTargetInfo == NULL) {
+         key.depthStencilTargetDescription.format = 0;
+@@ -7425,7 +7492,8 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
+         colorTargetInfos,
+         numColorTargets,
+         depthStencilTargetInfo,
+-        viewCount);
++        viewCount,
++        densityMapFormat);
+ 
+     if (renderPassHandle == VK_NULL_HANDLE) {
+         SDL_UnlockMutex(renderer->renderPassFetchLock);
+@@ -7497,12 +7565,13 @@ static VulkanFramebuffer *VULKAN_INTERNAL_FetchFramebuffer(
+     const SDL_GPUDepthStencilTargetInfo *depthStencilTargetInfo,
+     Uint32 width,
+     Uint32 height,
+-    Uint32 viewCount)
++    Uint32 viewCount,
++    VkImageView densityMapView)
+ {
+     VulkanFramebuffer *vulkanFramebuffer = NULL;
+     VkFramebufferCreateInfo framebufferInfo;
+     VkResult result;
+-    VkImageView imageViewAttachments[2 * MAX_COLOR_TARGET_BINDINGS + 1 /* depth */];
++    VkImageView imageViewAttachments[2 * MAX_COLOR_TARGET_BINDINGS + 2 /* depth, density map */];
+     FramebufferHashTableKey key;
+     Uint32 attachmentCount = 0;
+     Uint32 i;
+@@ -7567,6 +7636,12 @@ static VulkanFramebuffer *VULKAN_INTERNAL_FetchFramebuffer(
+         attachmentCount += 1;
+     }
+ 
++    key.densityMapView = densityMapView;
++    if (densityMapView != VK_NULL_HANDLE) {
++        imageViewAttachments[attachmentCount] = densityMapView;
++        attachmentCount += 1;
++    }
++
+     for (i = 0; i < attachmentCount; i += 1) {
+         if (imageViewAttachments[i] == VK_NULL_HANDLE) {
+             SDL_UnlockMutex(renderer->framebufferFetchLock);
+@@ -8166,6 +8241,11 @@ static void VULKAN_BeginRenderPassWithViews(
+         }
+     }
+ 
++    // The fragment density map asked for this pass (SDL_UseGPUXRFragmentDensityMap)
++    VulkanTexture *densityMap = vulkanCommandBuffer->nextDensityMap;
++    vulkanCommandBuffer->nextDensityMap = NULL;
++    const VkFormat densityMapFormat = densityMap ? SDLToVK_TextureFormat[densityMap->container->header.info.format] : VK_FORMAT_UNDEFINED;
++
+     // Fetch required render objects
+ 
+     renderPass = VULKAN_INTERNAL_FetchRenderPass(
+@@ -8173,7 +8253,8 @@ static void VULKAN_BeginRenderPassWithViews(
+         colorTargetInfos,
+         numColorTargets,
+         depthStencilTargetInfo,
+-        viewCount);
++        viewCount,
++        densityMapFormat);
+ 
+     if (renderPass == VK_NULL_HANDLE) {
+         return;
+@@ -8187,7 +8268,8 @@ static void VULKAN_BeginRenderPassWithViews(
+         depthStencilTargetInfo,
+         framebufferWidth,
+         framebufferHeight,
+-        viewCount);
++        viewCount,
++        densityMap ? densityMap->fullView : VK_NULL_HANDLE);
+ 
+     if (framebuffer == NULL) {
+         return;
+@@ -8389,6 +8471,21 @@ static void VULKAN_PushFragmentUniformData(
+         length);
+ }
+ 
++static bool VULKAN_UseXRFragmentDensityMap(
++    SDL_GPUCommandBuffer *commandBuffer,
++    SDL_GPUTexture *xrImage)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
++    VulkanTextureContainer *container = (VulkanTextureContainer *)xrImage;
++    VulkanTextureContainer *densityMap = container ? container->activeTexture->densityMap : NULL;
++    if (densityMap == NULL) {
++        SET_STRING_ERROR_AND_RETURN("This texture is not an XR swapchain image with a fragment density map", false);
++    }
++    vulkanCommandBuffer->nextDensityMap = densityMap->activeTexture;
++    return true;
++}
++
+ static void VULKAN_BeginRenderPass(
+     SDL_GPUCommandBuffer *commandBuffer,
+     const SDL_GPUColorTargetInfo *colorTargetInfos,
+@@ -9873,6 +9970,7 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
+     commandBuffer->colorAttachmentSubresourceCount = 0;
+     commandBuffer->resolveAttachmentSubresourceCount = 0;
+     commandBuffer->multiviewAttachmentSubresourceCount = 0;
++    commandBuffer->nextDensityMap = NULL;
+ 
+     for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
+         commandBuffer->vertexUniformBuffers[i] = NULL;
+@@ -11438,7 +11536,7 @@ static inline Uint8 CheckDeviceExtensions(
+         supports->ext = 1;                   \
+     }
+         CHECK(KHR_swapchain)
+-        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_full_screen_exclusive)
++        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_full_screen_exclusive) else CHECK(EXT_fragment_density_map)
+ #undef CHECK
+     }
+ 
+@@ -11455,7 +11553,8 @@ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
+         supports->KHR_portability_subset +
+         supports->MSFT_layered_driver +
+         supports->EXT_texture_compression_astc_hdr +
+-        supports->EXT_full_screen_exclusive);
++        supports->EXT_full_screen_exclusive +
++        supports->EXT_fragment_density_map);
+ }
+ 
+ static inline void CreateDeviceExtensionArray(
+@@ -11474,6 +11573,7 @@ static inline void CreateDeviceExtensionArray(
+     CHECK(MSFT_layered_driver)
+     CHECK(EXT_texture_compression_astc_hdr)
+     CHECK(EXT_full_screen_exclusive)
++    CHECK(EXT_fragment_density_map)
+ #undef CHECK
+ }
+ 
+@@ -12897,6 +12997,19 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+         deviceCreateInfo.pEnabledFeatures = &features->desiredVulkan10DeviceFeatures;
+     }
+ 
++    // The fragment density map: its feature at the end of the chain (the extension requires the feature)
++    VkPhysicalDeviceFragmentDensityMapFeaturesEXT densityMapFeatures;
++    if (renderer->supports.EXT_fragment_density_map) {
++        SDL_zero(densityMapFeatures);
++        densityMapFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT;
++        densityMapFeatures.fragmentDensityMap = VK_TRUE;
++        VkBaseOutStructure *last = (VkBaseOutStructure *)&deviceCreateInfo;
++        while (last->pNext != NULL) {
++            last = last->pNext;
++        }
++        last->pNext = (VkBaseOutStructure *)&densityMapFeatures;
++    }
++
+ #ifdef HAVE_GPU_OPENXR
+     if (renderer->xrInstance) {
+         XrResult xrResult;
+@@ -13260,6 +13373,14 @@ static XrResult VULKAN_DestroyXRSwapchain(
+             return XR_ERROR_HANDLE_INVALID;
+         }
+ 
++        VulkanTextureContainer *densityMap = container->activeTexture->densityMap;
++        if (densityMap != NULL) {
++            VULKAN_INTERNAL_RemoveFramebuffersContainingView(renderer, densityMap->activeTexture->fullView);
++            VULKAN_INTERNAL_DestroyTexture(renderer, densityMap->activeTexture);
++            SDL_free(densityMap->textures);
++            SDL_free(densityMap);
++        }
++
+         VULKAN_INTERNAL_DestroyTexture(renderer, container->activeTexture);
+ 
+         // Free the container now that it's unused
+@@ -13333,6 +13454,60 @@ static SDL_GPUTextureFormat* VULKAN_GetXRSwapchainFormats(
+ #endif
+ }
+ 
++#ifdef HAVE_GPU_OPENXR
++// An XR swapchain image's fragment density map as a texture of ours: its image (the runtime's) and a view of all its
++// layers, for render passes' density map attachment. Never transitioned: the runtime keeps it in
++// VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT.
++static VulkanTextureContainer *VULKAN_INTERNAL_WrapXRDensityMap(
++    VulkanRenderer *renderer,
++    const XrSwapchainImageFoveationVulkanFB *map,
++    Uint32 layers)
++{
++    VulkanTexture *texture = SDL_calloc(1, sizeof(VulkanTexture));
++    VulkanTextureContainer *container = SDL_calloc(1, sizeof(VulkanTextureContainer));
++    texture->image = map->image;
++    texture->externallyManaged = true;
++    texture->aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
++    texture->swizzle = SwizzleForSDLFormat(SDL_GPU_TEXTUREFORMAT_R8G8_UNORM);
++    texture->depth = 1;
++    texture->levelCount = 1;
++    texture->layerCount = layers;
++    texture->container = container;
++    SDL_SetAtomicInt(&texture->referenceCount, 0);
++
++    VkImageViewCreateInfo info;
++    SDL_zero(info);
++    info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
++    info.image = map->image;
++    info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
++    info.format = VK_FORMAT_R8G8_UNORM;
++    info.components = texture->swizzle;
++    info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++    info.subresourceRange.levelCount = 1;
++    info.subresourceRange.layerCount = layers;
++    if (renderer->vkCreateImageView(renderer->logicalDevice, &info, NULL, &texture->fullView) != VK_SUCCESS) {
++        SDL_free(texture);
++        SDL_free(container);
++        return NULL;
++    }
++
++    container->header.info.width = map->width;
++    container->header.info.height = map->height;
++    container->header.info.format = SDL_GPU_TEXTUREFORMAT_R8G8_UNORM;
++    container->header.info.type = layers > 1 ? SDL_GPU_TEXTURETYPE_2D_ARRAY : SDL_GPU_TEXTURETYPE_2D;
++    container->header.info.layer_count_or_depth = layers;
++    container->header.info.num_levels = 1;
++    container->header.info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++    container->externallyManaged = true;
++    container->activeTexture = texture;
++    container->textureCapacity = 1;
++    container->textureCount = 1;
++    container->textures = SDL_malloc(sizeof(VulkanTexture *));
++    container->textures[0] = texture;
++    return container;
++}
++#endif
++
+ static XrResult VULKAN_CreateXRSwapchain(
+     SDL_GPURenderer *driverData,
+     XrSession session,
+@@ -13359,12 +13534,34 @@ static XrResult VULKAN_CreateXRSwapchain(
+     XrSwapchainImageVulkan2KHR *swapchainImages = (XrSwapchainImageVulkan2KHR *)SDL_calloc(swapchainImageCount, sizeof(XrSwapchainImageVulkan2KHR));
+     for (i = 0; i < swapchainImageCount; i++) swapchainImages[i].type = XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR;
+ 
++    // Foveation by a fragment density map (XR_FB_foveation_vulkan): each image's map, from the runtime alongside it
++    bool foveated = false;
++    for (const XrBaseInStructure *next = (const XrBaseInStructure *)createInfo.next; next != NULL; next = next->next) {
++        if (next->type == XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB &&
++            (((const XrSwapchainCreateInfoFoveationFB *)next)->flags & XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB)) {
++            foveated = renderer->fragmentDensityMapEnabled;
++        }
++    }
++    XrSwapchainImageFoveationVulkanFB *densityMaps = NULL;
++    if (foveated) {
++        densityMaps = (XrSwapchainImageFoveationVulkanFB *)SDL_calloc(swapchainImageCount, sizeof(XrSwapchainImageFoveationVulkanFB));
++        for (i = 0; i < swapchainImageCount; i++) {
++            densityMaps[i].type = XR_TYPE_SWAPCHAIN_IMAGE_FOVEATION_VULKAN_FB;
++            swapchainImages[i].next = &densityMaps[i];
++        }
++    }
++
+     result = renderer->xr->xrEnumerateSwapchainImages(*swapchain, swapchainImageCount, &swapchainImageCount, (XrSwapchainImageBaseHeader *)swapchainImages);
+     if (result != XR_SUCCESS) {
+         SDL_free(swapchainImages);
++        SDL_free(densityMaps);
+         return result;
+     }
+ 
++    // A depth swapchain (XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) gives depth targets
++    const bool depth = (createInfo.usageFlags & XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
++    const SDL_GPUTextureUsageFlags usage = depth ? SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET : SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
++
+     VulkanTextureContainer **textureContainers = (VulkanTextureContainer **)SDL_calloc(swapchainImageCount, sizeof(VulkanTextureContainer *));
+ 
+     for (Uint32 idx = 0; idx < swapchainImageCount; idx++) {
+@@ -13374,11 +13571,11 @@ static XrResult VULKAN_CreateXRSwapchain(
+ 
+         texture->swizzle = SwizzleForSDLFormat(format);
+         texture->depth = 1;
+-        texture->usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
++        texture->usage = usage;
+         SDL_SetAtomicInt(&texture->referenceCount, 0);
+         texture->image = vkImage;
+         texture->externallyManaged = true;
+-        texture->aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
++        texture->aspectFlags = !depth ? VK_IMAGE_ASPECT_COLOR_BIT : IsStencilFormat(format) ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_DEPTH_BIT;
+ 
+         texture->levelCount = createInfo.mipCount;
+         texture->layerCount = createInfo.arraySize;
+@@ -13394,7 +13591,20 @@ static XrResult VULKAN_CreateXRSwapchain(
+                     i,
+                     createInfo.mipCount);
+ 
+-                if (createInfo.usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) {
++                if (depth) {
++                    if (!VULKAN_INTERNAL_CreateRenderTargetView(
++                            renderer,
++                            texture,
++                            i,
++                            j,
++                            SDLToVK_TextureFormat[format],
++                            texture->swizzle,
++                            &texture->subresources[subresourceIndex].depthStencilView)) {
++                        VULKAN_INTERNAL_DestroyTexture(renderer, texture);
++                        SDL_SetError("Failed to create depth stencil view");
++                        return XR_ERROR_RUNTIME_FAILURE;
++                    }
++                } else if (createInfo.usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) {
+                     texture->subresources[subresourceIndex].renderTargetViews = SDL_malloc(sizeof(VkImageView));
+ 
+                     if (!VULKAN_INTERNAL_CreateRenderTargetView(
+@@ -13437,7 +13647,12 @@ static XrResult VULKAN_CreateXRSwapchain(
+         container->header.info.layer_count_or_depth = createInfo.arraySize;
+         container->header.info.num_levels = createInfo.mipCount;
+         container->header.info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+-        container->header.info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
++        container->header.info.usage = usage;
++        texture->container = container;
++
++        if (densityMaps != NULL && densityMaps[idx].image != VK_NULL_HANDLE) {
++            texture->densityMap = VULKAN_INTERNAL_WrapXRDensityMap(renderer, &densityMaps[idx], createInfo.arraySize);
++        }
+ 
+         container->externallyManaged = true;
+         container->canBeCycled = false;
+@@ -13453,6 +13668,7 @@ static XrResult VULKAN_CreateXRSwapchain(
+     *textures = (SDL_GPUTexture **)textureContainers;
+ 
+     SDL_free(swapchainImages);
++    SDL_free(densityMaps);
+     return XR_SUCCESS;
+ #else
+     SDL_SetError("SDL not built with OpenXR support");
+@@ -13611,6 +13827,8 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+     renderer->multiviewEnabled = features.usesCustomVulkanOptions && VK_VERSION_MINOR(features.desiredApiVersion) > 0 &&
+                                  features.desiredVulkan11DeviceFeatures.multiview;
+     SDL_SetNumberProperty(renderer->props, SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER, renderer->multiviewEnabled ? VULKAN_MAX_VIEWS : 1);
++    renderer->fragmentDensityMapEnabled = renderer->supports.EXT_fragment_density_map != 0;
++    SDL_SetBooleanProperty(renderer->props, SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN, renderer->fragmentDensityMapEnabled);
+ 
+     // Record device name
+     const char *deviceName = renderer->physicalDeviceProperties.properties.deviceName;
+@@ -13718,6 +13936,9 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+     result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
+     ASSIGN_DRIVER(VULKAN)
+     result->BeginRenderPassWithViews = VULKAN_BeginRenderPassWithViews;
++    if (renderer->fragmentDensityMapEnabled) {
++        result->UseXRFragmentDensityMap = VULKAN_UseXRFragmentDensityMap;
++    }
+ 
+     result->driverData = (SDL_GPURenderer *)renderer;
+     result->shader_formats = SDL_GPU_SHADERFORMAT_SPIRV;

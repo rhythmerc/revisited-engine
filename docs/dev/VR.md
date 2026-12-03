@@ -105,6 +105,25 @@ pass: `SDL_BeginGPURenderPassWithViews` with 2 views; else a pass per layer) and
 releases the image and submits it as the projection layer (`imageArrayIndex` i), the canvas as the HUD panel over it.
 The window's mirror then shows only the canvas.
 
+**Foveation.** With `[vr] foveation` above 0 when the session begins, and the runtime having `XR_FB_foveation`,
+`XR_FB_foveation_configuration`, `XR_FB_foveation_vulkan` and `XR_FB_swapchain_update_state` and the device
+`VK_EXT_fragment_density_map` (the Quest), the eye array is created with a fragment density map per image
+(`Session::foveated()`): its profile is the setting's level, static (`xrUpdateSwapchainFB`, again when the setting
+changes). The game makes the pipelines that draw into it with
+`SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN` and calls `Session::use_foveation(cmd)` before each of
+its passes (multiview), which hands SDL the acquired image's map (`SDL_UseGPUXRFragmentDensityMap`;
+`cmake/patches/sdl-main-gpu-xr-foveation.patch`).
+
+**Space warp.** With `[vr] space_warp` on and the runtime having `XR_FB_space_warp`, a frame drawn into the eye array
+may come with its motion vectors and depth: `Session::space_warp_targets(z0, z1)` acquires an RGBA16F image and a depth
+image of two layers each at the runtime's recommended size (`XrSystemSpaceWarpPropertiesFB`; the Quest 3's is
+420x440), and `end_frame` chains an `XrCompositionLayerSpaceWarpInfoFB` to each eye's projection view: those images'
+layer, depth 0..1 at `z0` and `z1` metres (reversed depth: z0 > z1, either may be infinite), and an identity
+`appSpaceDeltaPose` (the seated space never moves; a game moving the world folds that into its vectors). The motion
+is each pixel's in normalized device coordinates, this frame's minus the last's, the head's own movement left out.
+The runtime then runs the game at half the refresh and makes the frames between; a frame without them is shown as
+it is.
+
 **Colour.** GT3's colours are display-referred (8-bit sRGB values blended in that
 space, as the PS2 does). The headset composites sRGB swapchains in linear light,
 so the present pass writes each canvas pixel sRGB-decoded and the image's sRGB
@@ -298,6 +317,8 @@ the rates the headset offers (`XR_FB_display_refresh_rate`, 90 Hz default).
 | `seat_offset` | `0.36` | metres from the car's centre line to a left or right seat (0.1..0.6) |
 | `refresh` | `90` | Hz (nearest offered; where the headset offers a choice to games: PC runtimes set it themselves) |
 | `resolution` | `1.0` | eye size x the recommended size (0.5..1.5); restart |
+| `foveation` | `0` | 1..3: fewer pixels shaded towards the eyes' edges (3 the most), where the headset has it (see Foveation); from 0: restart |
+| `space_warp` | `off` | `on`: half the refresh, the runtime making the frames between from the game's motion and depth (see Space warp) |
 
 ## Testing
 

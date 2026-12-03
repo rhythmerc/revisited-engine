@@ -91,6 +91,8 @@ struct Settings {
     }
     int refresh_hz = 90;      // refresh = 72 | 80 | 90 | 120 (what the headset offers)
     float eye_scale = 1.0f;   // resolution = 0.7 .. 1.3 of the headset's recommended size
+    int foveation = 0;        // foveation = 0..3: fewer pixels shaded towards the eyes' edges (0 none, 3 the most)
+    bool space_warp = false;  // space_warp = on: frames at half the refresh, the runtime making the ones between
     static Settings load(const IniDocument& cfg);
     void save(IniDocument& cfg) const;
 };
@@ -167,6 +169,26 @@ public:
     SDL_GPUTexture* eye_array();
     SDL_GPUTextureFormat eye_format() const;
     bool multiview() const; // the device draws multiview passes (DeviceRequest::multiview, granted)
+    // Foveation (Settings::foveation above 0 when the session began, and the runtime and the device have it): the eye
+    // image has density maps, fewer pixels shaded towards the edges. Pipelines drawing into it are made with
+    // SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN, and use_foveation(cmd) comes before each of
+    // its passes (multiview: both layers at once). The level follows Settings::foveation.
+    bool foveated() const;
+    bool use_foveation(SDL_GPUCommandBuffer* cmd);
+    // Space warp (Settings::space_warp, when the runtime has it): with the eyes of a frame, its motion vectors and
+    // depth, for the runtime to make the frames between from. In a frame drawn into eye_array(), the images to draw
+    // them into: two layers each (layer i eye i, multiview), `width` x `height`. Motion: each pixel's movement since
+    // the last frame in normalized device coordinates, this frame's minus the last's (rgb); the head's own movement
+    // left out. Depth: from 0 to 1, `z0` and `z1` metres away (either may be infinite; reversed depth: z0 > z1). A
+    // frame without them is shown as it is; null textures when space warp is off or the images cannot be had.
+    struct SpaceWarpTargets {
+        SDL_GPUTexture* motion = nullptr;
+        SDL_GPUTexture* depth = nullptr;
+        int width = 0, height = 0;
+        SDL_GPUTextureFormat motion_format = SDL_GPU_TEXTUREFORMAT_INVALID, depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    };
+    bool space_warp() const;
+    SpaceWarpTargets space_warp_targets(float z0, float z1);
     bool stereo_submitted() const { return stereo_; }
     bool eyes_valid() const { return eyes_valid_; } // the eye poses of this frame are tracked
     const Eye& eye(int i) const { return eyes_[i]; }

@@ -27,10 +27,16 @@ SDL_GPUTexture* gpu_texture(SDL_Texture* t) {
 
 // Optional instance extensions, used when the runtime has them.
 const char kFrameControllers[] = "XR_VALVE_frame_controller_interaction"; // (newer than our headers)
+const char kFoveationVulkan[] = "XR_FB_foveation_vulkan"; // (openxr_platform.h's, with Vulkan's headers)
 const char* const kOptionalExtensions[] = {
     XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,
     XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME,
     kFrameControllers,
+    XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME,
+    XR_FB_FOVEATION_EXTENSION_NAME,
+    XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME,
+    kFoveationVulkan,
+    XR_FB_SPACE_WARP_EXTENSION_NAME,
 };
 
 float clampf(float v, float lo, float hi) { return std::isfinite(v) ? std::clamp(v, lo, hi) : lo; }
@@ -108,6 +114,8 @@ Settings Settings::load(const IniDocument& cfg) {
     if (auto v = number(cfg, "seat_offset")) s.seat_offset = clampf(*v, 0.1f, 0.6f);
     if (auto v = number(cfg, "refresh")) s.refresh_hz = int(clampf(*v, 60, 144));
     if (auto v = number(cfg, "resolution")) s.eye_scale = clampf(*v, 0.5f, 1.5f);
+    if (auto v = number(cfg, "foveation")) s.foveation = int(clampf(*v, 0, 3));
+    s.space_warp = flag(cfg, "space_warp", s.space_warp);
     return s;
 }
 
@@ -131,6 +139,8 @@ void Settings::save(IniDocument& cfg) const {
     cfg.set("vr", "seat_offset", fmt(seat_offset));
     cfg.set("vr", "refresh", std::to_string(refresh_hz));
     cfg.set("vr", "resolution", fmt(eye_scale));
+    cfg.set("vr", "foveation", std::to_string(foveation));
+    cfg.set("vr", "space_warp", space_warp ? "on" : "off");
 }
 
 // ---------------------------------------------------------------------------
@@ -344,6 +354,9 @@ bool Session::Impl::load_functions() {
     opt("xrRequestDisplayRefreshRateFB", xrRequestDisplayRefreshRateFB);
     opt("xrGetDisplayRefreshRateFB", xrGetDisplayRefreshRateFB);
     opt("xrPerfSettingsSetPerformanceLevelEXT", xrPerfSettingsSetPerformanceLevelEXT);
+    opt("xrCreateFoveationProfileFB", xrCreateFoveationProfileFB);
+    opt("xrDestroyFoveationProfileFB", xrDestroyFoveationProfileFB);
+    opt("xrUpdateSwapchainFB", xrUpdateSwapchainFB);
     return ok;
 }
 
@@ -354,21 +367,63 @@ bool Session::Impl::make_space(XrReferenceSpaceType type, const XrPosef& pose, X
     return check(xrCreateReferenceSpace(session, &ci, &out), "xrCreateReferenceSpace");
 }
 
-bool Session::Impl::make_chain(Chain& c, int w, int h, u32 layers) {
+bool Session::Impl::make_chain(Chain& c, int w, int h, u32 layers, SDL_GPUTextureFormat fmt, XrSwapchainUsageFlags usage,
+                               const void* next) {
     auto ci = xr_init<XrSwapchainCreateInfo>(XR_TYPE_SWAPCHAIN_CREATE_INFO);
+    ci.next = next;
     // The canvases are drawn in by the present pass (present.frag: GT3's colours are
     // display-referred, their bytes go into the sRGB image unchanged).
-    ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.usageFlags = usage;
     ci.sampleCount = 1;
     ci.width = u32(w);
     ci.height = u32(h);
     ci.faceCount = 1;
     ci.arraySize = layers;
     ci.mipCount = 1;
-    if (!check(SDL_CreateGPUXRSwapchain(device, session, &ci, format, &c.handle, &c.images), "SDL_CreateGPUXRSwapchain"))
+    if (!check(SDL_CreateGPUXRSwapchain(device, session, &ci, fmt != SDL_GPU_TEXTUREFORMAT_INVALID ? fmt : format, &c.handle, &c.images),
+               "SDL_CreateGPUXRSwapchain"))
         return false;
     c.w = w, c.h = h;
     return true;
+}
+
+bool Session::Impl::acquire(Chain& c) {
+    auto ai = xr_init<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
+    if (!check(xrAcquireSwapchainImage(c.handle, &ai, &c.acquired), "xrAcquireSwapchainImage")) return false;
+    auto wi = xr_init<XrSwapchainImageWaitInfo>(XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
+    wi.timeout = XR_INFINITE_DURATION;
+    c.held = true;
+    if (!check(xrWaitSwapchainImage(c.handle, &wi), "xrWaitSwapchainImage")) {
+        release(c);
+        return false;
+    }
+    return true;
+}
+
+void Session::Impl::release(Chain& c) {
+    if (!c.held) return;
+    auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
+    xrReleaseSwapchainImage(c.handle, &ri);
+    c.held = false;
+}
+
+void Session::Impl::apply_foveation(int level) {
+    if (!eye_array.foveated) return;
+    auto lp = xr_init<XrFoveationLevelProfileCreateInfoFB>(XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB);
+    lp.level = XrFoveationLevelFB(std::clamp(level, 0, 3));
+    lp.verticalOffset = 0;
+    lp.dynamic = XR_FOVEATION_DYNAMIC_DISABLED_FB;
+    auto pci = xr_init<XrFoveationProfileCreateInfoFB>(XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB);
+    pci.next = &lp;
+    XrFoveationProfileFB profile = XR_NULL_HANDLE;
+    if (!check(xrCreateFoveationProfileFB(session, &pci, &profile), "xrCreateFoveationProfileFB")) return;
+    auto st = xr_init<XrSwapchainStateFoveationFB>(XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB);
+    st.profile = profile;
+    if (check(xrUpdateSwapchainFB(eye_array.handle, reinterpret_cast<const XrSwapchainStateBaseHeaderFB*>(&st)), "xrUpdateSwapchainFB")) {
+        foveation_level = level;
+        LOG_INFO("VR: foveation level %d", level);
+    }
+    xrDestroyFoveationProfileFB(profile);
 }
 
 // A pipeline that draws a canvas over the whole viewport (present.vert, present.frag).
@@ -530,11 +585,26 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
         s->runtime_name_ = std::string(ip.runtimeName) + v;
         LOG_INFO("VR: runtime %s", s->runtime_name_.c_str());
     }
-    for (const std::string& e : req.extensions) x.frame_controllers = x.frame_controllers || e == kFrameControllers;
+    int foveation_exts = 0;
+    for (const std::string& e : req.extensions) {
+        x.frame_controllers = x.frame_controllers || e == kFrameControllers;
+        foveation_exts += e == XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME || e == XR_FB_FOVEATION_EXTENSION_NAME ||
+                          e == XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME || e == kFoveationVulkan;
+        x.space_warp = x.space_warp || e == XR_FB_SPACE_WARP_EXTENSION_NAME;
+    }
+    x.foveation = foveation_exts == 4 && x.xrCreateFoveationProfileFB && x.xrDestroyFoveationProfileFB && x.xrUpdateSwapchainFB &&
+                  SDL_GetBooleanProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN, false);
+    x.foveated = x.foveation && settings.foveation > 0;
     auto sp = xr_init<XrSystemProperties>(XR_TYPE_SYSTEM_PROPERTIES);
+    auto warp = xr_init<XrSystemSpaceWarpPropertiesFB>(XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB);
+    if (x.space_warp) sp.next = &warp;
     if (XR_SUCCEEDED(x.xrGetSystemProperties(x.instance, x.system, &sp)))
         LOG_INFO("VR: %s (vendor %u), %ux%u max swapchain", sp.systemName, sp.vendorId,
                  sp.graphicsProperties.maxSwapchainImageWidth, sp.graphicsProperties.maxSwapchainImageHeight);
+    x.warp_w = int(warp.recommendedMotionVectorImageRectWidth), x.warp_h = int(warp.recommendedMotionVectorImageRectHeight);
+    x.space_warp = x.space_warp && x.warp_w > 0 && x.warp_h > 0;
+    LOG_INFO("VR: foveation %s; space warp %s", x.foveation ? (x.foveated ? "on" : "available") : "unavailable",
+             x.space_warp ? "available" : "unavailable");
 
     auto sci = xr_init<XrSessionCreateInfo>(XR_TYPE_SESSION_CREATE_INFO);
     if (!x.check(SDL_CreateGPUXRSession(device, &sci, &x.session), "SDL_CreateGPUXRSession")) return nullptr;
@@ -558,6 +628,12 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
             if (formats[i] == want) x.format = want;
         if (x.format != SDL_GPU_TEXTUREFORMAT_INVALID) break;
     }
+    // Space warp's depth: 24 bits (with stencil) or 32, else 16, as the runtime has them.
+    for (SDL_GPUTextureFormat want : {SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D16_UNORM}) {
+        for (int i = 0; formats && i < nf && x.warp_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID; ++i)
+            if (formats[i] == want) x.warp_depth_format = want;
+    }
+    if (x.warp_depth_format == SDL_GPU_TEXTUREFORMAT_INVALID) x.space_warp = false;
     SDL_free(formats);
     if (x.format == SDL_GPU_TEXTUREFORMAT_INVALID) {
         LOG_WARN("VR: the runtime offers no 8-bit RGBA swapchain format");
@@ -629,6 +705,8 @@ Session::~Session() {
     for (Chain& c : x.eyes) x.release_chain(c);
     x.release_chain(x.quad);
     x.release_chain(x.eye_array);
+    x.release_chain(x.motion);
+    x.release_chain(x.warp_depth);
     for (XrSpace* sp : {&x.local, &x.base_local, &x.view_space})
         if (*sp) x.xrDestroySpace(*sp), *sp = XR_NULL_HANDLE;
     if (x.session) x.xrDestroySession(x.session); // (allowed in any state)
@@ -639,6 +717,56 @@ void Session::set_settings(const Settings& s) {
     const bool rate_changed = s.refresh_hz != settings_.refresh_hz;
     settings_ = s;
     if (rate_changed && impl_->running) impl_->apply_refresh_rate(s.refresh_hz);
+    if (impl_->eye_array.handle && s.foveation != impl_->foveation_level) impl_->apply_foveation(s.foveation);
+}
+
+bool Session::foveated() const { return impl_->foveated; }
+
+bool Session::use_foveation(SDL_GPUCommandBuffer* cmd) {
+    Impl& x = *impl_;
+    if (!x.eye_array.foveated || !x.eye_array.held) return false;
+    if (!SDL_UseGPUXRFragmentDensityMap(cmd, x.eye_array.images[x.eye_array.acquired])) {
+        LOG_WARN("VR: SDL_UseGPUXRFragmentDensityMap: %s", SDL_GetError());
+        return false;
+    }
+    return true;
+}
+
+bool Session::space_warp() const { return impl_->space_warp && settings_.space_warp; }
+
+Session::SpaceWarpTargets Session::space_warp_targets(float z0, float z1) {
+    Impl& x = *impl_;
+    SpaceWarpTargets t;
+    if (!space_warp() || !x.frame_open || !x.frame.shouldRender || !x.eye_array_frame || !x.eye_array.held) return t;
+    if (!x.warp_frame) {
+        x.warp_frame = true;
+        const XrSwapchainUsageFlags sampled = XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        if (!x.motion.handle) {
+            if (!x.make_chain(x.motion, x.warp_w, x.warp_h, 2, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+                              XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | sampled) ||
+                !x.make_chain(x.warp_depth, x.warp_w, x.warp_h, 2, x.warp_depth_format,
+                              XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | sampled)) {
+                LOG_WARN("VR: space warp's images cannot be made: off");
+                x.release_chain(x.motion);
+                x.release_chain(x.warp_depth);
+                x.space_warp = false;
+                return t;
+            }
+            LOG_INFO("VR: space warp: motion and depth %dx%d, depth format %d", x.warp_w, x.warp_h, int(x.warp_depth_format));
+        }
+        if (!x.acquire(x.motion) || !x.acquire(x.warp_depth)) {
+            x.release(x.motion);
+            x.release(x.warp_depth);
+        }
+    }
+    x.warp_z0 = z0, x.warp_z1 = z1;
+    if (!x.motion.held || !x.warp_depth.held) return t;
+    t.motion = x.motion.images[x.motion.acquired];
+    t.depth = x.warp_depth.images[x.warp_depth.acquired];
+    t.width = x.warp_w, t.height = x.warp_h;
+    t.motion_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    t.depth_format = x.warp_depth_format;
+    return t;
 }
 
 const std::vector<float>& Session::refresh_rates() const { return impl_->rates; }
@@ -656,20 +784,17 @@ SDL_GPUTexture* Session::eye_array() {
     if (x.eye_array_frame) return c.held ? c.images[c.acquired] : nullptr;
     x.eye_array_frame = true;
     if (!c.handle) {
-        if (!x.make_chain(c, eyes_[0].width, eyes_[0].height, 2)) return nullptr;
-        LOG_INFO("VR: eyes drawn into one image of two layers, %dx%d%s", c.w, c.h, multiview() ? ", multiview" : "");
+        auto fov = xr_init<XrSwapchainCreateInfoFoveationFB>(XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB);
+        fov.flags = XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB;
+        if (!x.make_chain(c, eyes_[0].width, eyes_[0].height, 2, SDL_GPU_TEXTUREFORMAT_INVALID, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT,
+                          x.foveated ? &fov : nullptr))
+            return nullptr;
+        c.foveated = x.foveated;
+        LOG_INFO("VR: eyes drawn into one image of two layers, %dx%d%s%s", c.w, c.h, multiview() ? ", multiview" : "",
+                 c.foveated ? ", foveated" : "");
+        x.apply_foveation(settings_.foveation);
     }
-    auto ai = xr_init<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
-    if (!x.check(x.xrAcquireSwapchainImage(c.handle, &ai, &c.acquired), "xrAcquireSwapchainImage")) return nullptr;
-    auto wi = xr_init<XrSwapchainImageWaitInfo>(XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
-    wi.timeout = XR_INFINITE_DURATION;
-    c.held = true;
-    if (!x.check(x.xrWaitSwapchainImage(c.handle, &wi), "xrWaitSwapchainImage")) {
-        auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
-        x.xrReleaseSwapchainImage(c.handle, &ri);
-        c.held = false;
-        return nullptr;
-    }
+    if (!x.acquire(c)) return nullptr;
     return c.images[c.acquired];
 }
 
@@ -831,6 +956,8 @@ void Session::end_frame() {
     // The eyes drawn straight into the eye array this frame (eye_array): released after this frame's submit.
     const bool array = x.eye_array_frame && x.eye_array.held;
     x.eye_array_frame = false;
+    const bool warp_frame = x.warp_frame;
+    x.warp_frame = false;
     const bool stereo = (stereo_ || array) && eyes_valid_;
     hud_panel_ = stereo; // where the canvas shows (the pointer aims there next frame)
 
@@ -840,6 +967,7 @@ void Session::end_frame() {
                           stereo && !array ? gpu_texture(eyes_[0].canvas) : nullptr, eyes_[0].width, eyes_[0].height);
     };
 
+    XrCompositionLayerSpaceWarpInfoFB warp_info[2];
     XrCompositionLayerProjectionView pv[2] = {
         xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW),
         xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW)};
@@ -901,11 +1029,11 @@ void Session::end_frame() {
             x.xrReleaseSwapchainImage(c->handle, &ri);
             c->held = false;
         }
-        if (array) {
-            auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
-            x.xrReleaseSwapchainImage(x.eye_array.handle, &ri);
-            x.eye_array.held = false;
-        }
+        if (array) x.release(x.eye_array);
+        // Space warp: this frame's motion and depth, with the eyes
+        const bool warp = array && stereo && warp_frame && x.motion.held && x.warp_depth.held;
+        x.release(x.motion);
+        x.release(x.warp_depth);
 
         if (ok && cmd) {
             const float aspect = float(canvas_h_) / float(canvas_w_);
@@ -921,6 +1049,16 @@ void Session::end_frame() {
                     pv[i].subImage.swapchain = c.handle;
                     pv[i].subImage.imageRect = {{0, 0}, {c.w, c.h}};
                     pv[i].subImage.imageArrayIndex = array ? u32(i) : 0;
+                    if (warp) {
+                        XrCompositionLayerSpaceWarpInfoFB& w = warp_info[i];
+                        w = xr_init<XrCompositionLayerSpaceWarpInfoFB>(XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB);
+                        w.motionVectorSubImage = {x.motion.handle, {{0, 0}, {x.motion.w, x.motion.h}}, u32(i)};
+                        w.appSpaceDeltaPose = {{0, 0, 0, 1}, {0, 0, 0}}; // (the seated space never moves: the scene's moves are in the vectors)
+                        w.depthSubImage = {x.warp_depth.handle, {{0, 0}, {x.warp_depth.w, x.warp_depth.h}}, u32(i)};
+                        w.minDepth = 0, w.maxDepth = 1;
+                        w.nearZ = x.warp_z0, w.farZ = x.warp_z1;
+                        pv[i].next = &w;
+                    }
                 }
                 proj.space = x.local;
                 proj.viewCount = 2;
