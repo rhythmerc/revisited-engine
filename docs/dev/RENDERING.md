@@ -96,6 +96,11 @@ several layers of its targets at once, every draw run once per view (a headset's
 
 `tools/multiview_check` checks it without a window or a headset.
 
+In a headset: `GpuOptions::xr_multiview` asks for the device with multiview (a GPU without it gets the device
+without), and `xr::Session::eye_array()` gives the frame's headset image of two layers, layer i eye i, for the app to
+draw both eyes into in one pass (or a pass per layer); `end_frame` shows it as the eyes (docs/dev/VR.md). ✔ Monado's
+simulated headset on an RTX 3060 Ti: the multiview pass and a pass per eye give the same pixels.
+
 ## Fallback
 
 `GpuContext::create` returns nullptr, and the app logs it and continues

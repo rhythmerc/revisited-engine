@@ -59,6 +59,17 @@ std::string fmt(float v) {
 
 } // namespace
 
+// SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER with Vulkan 1.1's multiview feature. The feature struct as
+// vulkan_core.h has it (VkPhysicalDeviceMultiviewFeatures; Vulkan 1.1, which every OpenXR Vulkan runtime has).
+struct VulkanOptions {
+    struct {
+        int sType = 1000053001; // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES
+        void* pNext = nullptr;
+        Uint32 multiview = 1, multiviewGeometryShader = 0, multiviewTessellationShader = 0;
+    } multiview;
+    SDL_GPUVulkanOptions options{};
+};
+
 XrPosef to_xr(const Pose& p) {
     XrPosef r;
     r.orientation = {p.qx, p.qy, p.qz, p.qw};
@@ -297,6 +308,13 @@ bool Session::prepare_device(SDL_PropertiesID props, DeviceRequest& req) {
         SDL_SetNumberProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_EXTENSION_COUNT_NUMBER, Sint64(req.names.size()));
         SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_EXTENSION_NAMES_POINTER, req.names.data());
     }
+    req.vulkan.reset();
+    if (req.multiview) {
+        req.vulkan = std::make_shared<VulkanOptions>();
+        req.vulkan->options.vulkan_api_version = (1u << 22) | (1u << 12); // VK_MAKE_API_VERSION(0, 1, 1, 0)
+        req.vulkan->options.feature_list = &req.vulkan->multiview;
+        SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, &req.vulkan->options);
+    }
     return true;
 }
 
@@ -336,7 +354,7 @@ bool Session::Impl::make_space(XrReferenceSpaceType type, const XrPosef& pose, X
     return check(xrCreateReferenceSpace(session, &ci, &out), "xrCreateReferenceSpace");
 }
 
-bool Session::Impl::make_chain(Chain& c, int w, int h) {
+bool Session::Impl::make_chain(Chain& c, int w, int h, u32 layers) {
     auto ci = xr_init<XrSwapchainCreateInfo>(XR_TYPE_SWAPCHAIN_CREATE_INFO);
     // The canvases are drawn in by the present pass (present.frag: GT3's colours are
     // display-referred, their bytes go into the sRGB image unchanged).
@@ -345,7 +363,7 @@ bool Session::Impl::make_chain(Chain& c, int w, int h) {
     ci.width = u32(w);
     ci.height = u32(h);
     ci.faceCount = 1;
-    ci.arraySize = 1;
+    ci.arraySize = layers;
     ci.mipCount = 1;
     if (!check(SDL_CreateGPUXRSwapchain(device, session, &ci, format, &c.handle, &c.images), "SDL_CreateGPUXRSwapchain"))
         return false;
@@ -610,6 +628,7 @@ Session::~Session() {
     if (canvas_) SDL_DestroyTexture(canvas_);
     for (Chain& c : x.eyes) x.release_chain(c);
     x.release_chain(x.quad);
+    x.release_chain(x.eye_array);
     for (XrSpace* sp : {&x.local, &x.base_local, &x.view_space})
         if (*sp) x.xrDestroySpace(*sp), *sp = XR_NULL_HANDLE;
     if (x.session) x.xrDestroySession(x.session); // (allowed in any state)
@@ -623,6 +642,36 @@ void Session::set_settings(const Settings& s) {
 }
 
 const std::vector<float>& Session::refresh_rates() const { return impl_->rates; }
+
+SDL_GPUTextureFormat Session::eye_format() const { return impl_->format; }
+
+bool Session::multiview() const {
+    return SDL_GetNumberProperty(SDL_GetGPUDeviceProperties(impl_->device), SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER, 1) >= 2;
+}
+
+SDL_GPUTexture* Session::eye_array() {
+    Impl& x = *impl_;
+    if (!x.frame_open || !x.frame.shouldRender) return nullptr;
+    Chain& c = x.eye_array;
+    if (x.eye_array_frame) return c.held ? c.images[c.acquired] : nullptr;
+    x.eye_array_frame = true;
+    if (!c.handle) {
+        if (!x.make_chain(c, eyes_[0].width, eyes_[0].height, 2)) return nullptr;
+        LOG_INFO("VR: eyes drawn into one image of two layers, %dx%d%s", c.w, c.h, multiview() ? ", multiview" : "");
+    }
+    auto ai = xr_init<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
+    if (!x.check(x.xrAcquireSwapchainImage(c.handle, &ai, &c.acquired), "xrAcquireSwapchainImage")) return nullptr;
+    auto wi = xr_init<XrSwapchainImageWaitInfo>(XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
+    wi.timeout = XR_INFINITE_DURATION;
+    c.held = true;
+    if (!x.check(x.xrWaitSwapchainImage(c.handle, &wi), "xrWaitSwapchainImage")) {
+        auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
+        x.xrReleaseSwapchainImage(c.handle, &ri);
+        c.held = false;
+        return nullptr;
+    }
+    return c.images[c.acquired];
+}
 
 bool Session::running() const { return impl_->running; }
 bool Session::focused() const { return impl_->state == XR_SESSION_STATE_FOCUSED; }
@@ -779,13 +828,16 @@ void Session::end_frame() {
     x.frame_open = false;
     Uint64 t0 = SDL_GetTicksNS(), t1 = t0, t2 = t0;
     if (x.timing.on && x.timing.last_wait_end) x.timing.app += double(t0 - x.timing.last_wait_end) / 1e6;
-    const bool stereo = stereo_ && eyes_valid_;
+    // The eyes drawn straight into the eye array this frame (eye_array): released after this frame's submit.
+    const bool array = x.eye_array_frame && x.eye_array.held;
+    x.eye_array_frame = false;
+    const bool stereo = (stereo_ || array) && eyes_valid_;
     hud_panel_ = stereo; // where the canvas shows (the pointer aims there next frame)
 
     auto mirror = [&](SDL_GPUCommandBuffer* cmd) {
         if (x.mirror)
-            x.draw_mirror(cmd, gpu_texture(canvas_), canvas_w_, canvas_h_, stereo ? gpu_texture(eyes_[0].canvas) : nullptr,
-                          eyes_[0].width, eyes_[0].height);
+            x.draw_mirror(cmd, gpu_texture(canvas_), canvas_w_, canvas_h_,
+                          stereo && !array ? gpu_texture(eyes_[0].canvas) : nullptr, eyes_[0].width, eyes_[0].height);
     };
 
     XrCompositionLayerProjectionView pv[2] = {
@@ -800,7 +852,7 @@ void Session::end_frame() {
         // Acquire the images, copy the canvases in, release them once the copy is submitted.
         std::vector<std::pair<Chain*, SDL_Texture*>> jobs;
         jobs.push_back({&x.quad, canvas_});
-        if (stereo)
+        if (stereo && !array)
             for (int i = 0; i < 2; ++i) jobs.push_back({&x.eyes[i], eyes_[i].canvas});
         for (auto& [c, tex] : jobs) {
             auto ai = xr_init<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
@@ -849,6 +901,11 @@ void Session::end_frame() {
             x.xrReleaseSwapchainImage(c->handle, &ri);
             c->held = false;
         }
+        if (array) {
+            auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
+            x.xrReleaseSwapchainImage(x.eye_array.handle, &ri);
+            x.eye_array.held = false;
+        }
 
         if (ok && cmd) {
             const float aspect = float(canvas_h_) / float(canvas_w_);
@@ -860,8 +917,10 @@ void Session::end_frame() {
                 for (int i = 0; i < 2; ++i) {
                     pv[i].pose = x.views[i].pose;
                     pv[i].fov = x.views[i].fov;
-                    pv[i].subImage.swapchain = x.eyes[i].handle;
-                    pv[i].subImage.imageRect = {{0, 0}, {x.eyes[i].w, x.eyes[i].h}};
+                    const Chain& c = array ? x.eye_array : x.eyes[i];
+                    pv[i].subImage.swapchain = c.handle;
+                    pv[i].subImage.imageRect = {{0, 0}, {c.w, c.h}};
+                    pv[i].subImage.imageArrayIndex = array ? u32(i) : 0;
                 }
                 proj.space = x.local;
                 proj.viewCount = 2;

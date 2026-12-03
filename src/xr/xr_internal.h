@@ -112,6 +112,8 @@ struct Session::Impl {
     SDL_GPUSampler* mirror_sampler = nullptr;
     SDL_PixelFormat canvas_format = SDL_PIXELFORMAT_ABGR8888; // = GpuContext::kColorFormat
     Chain eyes[2], quad;
+    Chain eye_array; // Session::eye_array: both eyes, made on first use
+    bool eye_array_frame = false; // this frame's eye_array image is acquired (held)
     XrFrameState frame = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
     bool frame_open = false;
     XrView views[2] = {xr_init<XrView>(XR_TYPE_VIEW), xr_init<XrView>(XR_TYPE_VIEW)};
@@ -129,7 +131,7 @@ struct Session::Impl {
 
     bool check(XrResult r, const char* what) const;
     bool load_functions();
-    bool make_chain(Chain& c, int w, int h);
+    bool make_chain(Chain& c, int w, int h, u32 layers = 1);
     void release_chain(Chain& c);
     bool make_space(XrReferenceSpaceType type, const XrPosef& pose, XrSpace& out);
     SDL_GPUGraphicsPipeline* canvas_pipeline(SDL_GPUTextureFormat target, bool premultiplied);

@@ -1,6 +1,7 @@
 SDL main (the VR builds' SDL): multiview render passes in SDL_GPU's Vulkan driver, both eyes of a headset
 drawn in one pass. SDL_BeginGPURenderPassWithViews, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VIEW_COUNT_NUMBER,
-SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER; multisampled 2D array textures on Vulkan. Checked by tools/multiview_check.
+SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER; multisampled 2D array textures on Vulkan; XR swapchain images of several layers
+are 2D arrays with their level and layer counts. Checked by tools/multiview_check.
 Applied by cmake/Dependencies.cmake after sdl-main-vulkan-amd-fullscreen.patch.
 
 diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
@@ -228,7 +229,7 @@ index c04ce508e..c7c12f7b6 100644
          SDL_GPUCommandBuffer *commandBuffer,
          SDL_GPUGraphicsPipeline *graphicsPipeline);
 diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
-index f03fa0892..92acf6666 100644
+index f03fa0892..68d6ae9f7 100644
 --- a/src/gpu/vulkan/SDL_gpu_vulkan.c
 +++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
 @@ -627,6 +627,9 @@ struct VulkanTexture
@@ -728,7 +729,32 @@ index f03fa0892..92acf6666 100644
      vulkanCommandBuffer->currentGraphicsPipeline = NULL;
  
      vulkanCommandBuffer->vertexResourceDescriptorSet = VK_NULL_HANDLE;
-@@ -13455,6 +13603,11 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+@@ -9724,6 +9872,7 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
+     commandBuffer->depthStencilAttachmentSubresource = NULL;
+     commandBuffer->colorAttachmentSubresourceCount = 0;
+     commandBuffer->resolveAttachmentSubresourceCount = 0;
++    commandBuffer->multiviewAttachmentSubresourceCount = 0;
+ 
+     for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
+         commandBuffer->vertexUniformBuffers[i] = NULL;
+@@ -13231,6 +13380,8 @@ static XrResult VULKAN_CreateXRSwapchain(
+         texture->externallyManaged = true;
+         texture->aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
+ 
++        texture->levelCount = createInfo.mipCount;
++        texture->layerCount = createInfo.arraySize;
+         texture->subresourceCount = createInfo.arraySize * createInfo.mipCount;
+         texture->subresources = SDL_calloc(
+             texture->subresourceCount,
+@@ -13282,6 +13433,7 @@ static XrResult VULKAN_CreateXRSwapchain(
+         container->header.info.width = createInfo.width;
+         container->header.info.height = createInfo.height;
+         container->header.info.format = format;
++        container->header.info.type = createInfo.arraySize > 1 ? SDL_GPU_TEXTURETYPE_2D_ARRAY : SDL_GPU_TEXTURETYPE_2D;
+         container->header.info.layer_count_or_depth = createInfo.arraySize;
+         container->header.info.num_levels = createInfo.mipCount;
+         container->header.info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+@@ -13455,6 +13607,11 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
          SDL_LogInfo(SDL_LOG_CATEGORY_GPU, "SDL_GPU Driver: Vulkan");
      }
  
@@ -740,7 +766,7 @@ index f03fa0892..92acf6666 100644
      // Record device name
      const char *deviceName = renderer->physicalDeviceProperties.properties.deviceName;
      SDL_SetStringProperty(
-@@ -13560,6 +13713,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+@@ -13560,6 +13717,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
      // FIXME: just move this into this function
      result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
      ASSIGN_DRIVER(VULKAN)

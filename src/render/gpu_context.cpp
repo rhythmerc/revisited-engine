@@ -57,6 +57,7 @@ bool GpuContext::open_sdl_gpu(SDL_Window* window, const GpuOptions& options) {
     // Quest (its runtime cannot be set up a second time in a process); desktops try again for a
     // while when the runtime's compositor is still starting (Session::retry_device).
     xr_request_.runtime = options.xr_runtime;
+    xr_request_.multiview = options.xr_multiview;
     for (int attempt = 0; options.xr && !device_; ++attempt) {
         SDL_PropertiesID props = SDL_CreateProperties();
         SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
@@ -70,6 +71,9 @@ bool GpuContext::open_sdl_gpu(SDL_Window* window, const GpuOptions& options) {
         SDL_DestroyProperties(props);
         if (device_) {
             xr_ = true;
+        } else if (prepared && xr_request_.multiview) {
+            LOG_INFO("VR: no device with multiview (%s); asking without", SDL_GetError());
+            xr_request_.multiview = false;
         } else if (!prepared) {
             LOG_INFO("VR: no headset; using the window");
             break;

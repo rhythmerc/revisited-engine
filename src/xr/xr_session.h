@@ -36,6 +36,8 @@ class IniDocument;
 
 namespace gt3r::xr {
 
+struct VulkanOptions; // xr_session.cpp: SDL_GPUVulkanOptions and the features it asks for
+
 // A rigid transform: position (metres) and a unit quaternion.
 struct Pose {
     render::Vec3 pos;
@@ -105,6 +107,10 @@ public:
         u64 instance = 0, system = 0;
         std::vector<std::string> extensions;
         std::vector<const char*> names;
+        // The device with Vulkan's multiview (SDL_BeginGPURenderPassWithViews, Session::eye_array): a GPU without it
+        // fails to create the device (ask again without).
+        bool multiview = false;
+        std::shared_ptr<VulkanOptions> vulkan; // (prepare_device's: SDL reads it while creating the device)
     };
     static bool prepare_device(SDL_PropertiesID props, DeviceRequest& req);
     // After SDL_CreateGPUDeviceWithProperties failed with prepare_device's properties: whether to
@@ -152,6 +158,15 @@ public:
     // A stereo frame this frame: eyes drawn into eye(i).canvas, the canvas holds the HUD over a
     // transparent background. Call before end_frame(); otherwise the canvas is the screen.
     void submit_stereo() { stereo_ = true; }
+    // The eyes drawn by the app straight into the headset's image instead of the eyes' canvases: one image of two
+    // layers, layer i eye i, eye(0)'s size, eye_format(). With multiview() one pass draws both
+    // (SDL_BeginGPURenderPassWithViews, 2 views); else one pass per layer. In a frame that renders (after a
+    // begin_frame that returned true): the image, acquired on the first call (null when it cannot be, e.g.
+    // shouldRender off). Submit the drawing before end_frame, which shows it as the eyes, the canvas as the HUD
+    // panel over them (a stereo frame; the window's mirror shows only the canvas).
+    SDL_GPUTexture* eye_array();
+    SDL_GPUTextureFormat eye_format() const;
+    bool multiview() const; // the device draws multiview passes (DeviceRequest::multiview, granted)
     bool stereo_submitted() const { return stereo_; }
     bool eyes_valid() const { return eyes_valid_; } // the eye poses of this frame are tracked
     const Eye& eye(int i) const { return eyes_[i]; }

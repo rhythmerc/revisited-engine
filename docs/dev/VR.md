@@ -98,6 +98,13 @@ textures, the 1280x720 canvas (the game's 640x360 UI at 2x; `App::layout_ui`
 sets the logical presentation on it) and one canvas per eye at the swapchain
 size. `end_frame` draws each into its swapchain image with `present.frag`.
 
+**The eye array.** Instead of the eyes' canvases, a game may draw the eyes itself straight into the headset's image:
+`Session::eye_array()`, in a frame that renders, acquires one swapchain image of two layers (eye 0's size, layer i
+eye i). The game draws into it (with `GpuOptions::xr_multiview` granted, `Session::multiview()`, both eyes in one
+pass: `SDL_BeginGPURenderPassWithViews` with 2 views; else a pass per layer) and submits before `end_frame`, which
+releases the image and submits it as the projection layer (`imageArrayIndex` i), the canvas as the HUD panel over it.
+The window's mirror then shows only the canvas.
+
 **Colour.** GT3's colours are display-referred (8-bit sRGB values blended in that
 space, as the PS2 does). The headset composites sRGB swapchains in linear light,
 so the present pass writes each canvas pixel sRGB-decoded and the image's sRGB
