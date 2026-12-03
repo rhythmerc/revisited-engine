@@ -387,6 +387,8 @@ bool Session::pointer(float& u, float& v, bool& pressed) const {
     return pointer_on_;
 }
 
+bool Session::wheel_held() const { return impl_->input.wheel_held; }
+
 } // namespace gt3r::xr
 
 #endif // GT3R_XR

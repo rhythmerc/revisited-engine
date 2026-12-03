@@ -263,7 +263,8 @@ handbrake, left grip reverse, right stick click look back (the right stick's loo
 in stereo: the head looks around). With
 `[vr] steering = wheel` both grips squeezed grab a steering wheel: the roll of
 the line between the hands steers (`wheel_degrees` lock to lock) and the grips are
-no longer shoulders. In menus the right controller's aim ray hits the screen: a
+no longer shoulders. `Session::wheel_held()` says the hands hold it this frame: the left stick's x is then the wheel's
+turn, with no dead zone, for an app that eases a stick's steering to take as it is. In menus the right controller's aim ray hits the screen: a
 dot follows it and the trigger clicks (mouse events in UI coordinates; the pad's
 right trigger reads 0 while it points there). Like a mouse it hovers: in the game's menus the
 item under it is focused (fixed pages, horizontal scrolling rows, which then hold still, the
