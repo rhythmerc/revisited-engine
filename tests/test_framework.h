@@ -3,19 +3,10 @@
 // Minimal self-registering test framework.
 //
 //   TEST(gs_roundtrip) { CHECK(a == b); }
-//   TEST(car_model_loads) {
-//       Disc* disc = test_disc();          // nullptr unless GT3R_DISC is set
-//       if (!disc) SKIP("needs GT3R_DISC");
-//       ...
-//   }
-//
-// Tests that read game data must never embed or write game data; they load
-// it from the user's disc at run time and skip in CI.
+//   TEST(needs_files) { if (!have_files) SKIP("no files"); ... }
 //
 // Files a test writes go in its process's own folder (temp_path / temp_dir), never in the
 // working directory or a fixed path, so several test runs can go at once.
-
-#include "disc/disc.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -32,11 +23,6 @@ struct TestCase {
 
 std::vector<TestCase>& registry();
 int& failures();
-// Opened once from $GT3R_DISC; nullptr when unset. The disc tests are written against the
-// NTSC-U data set: test_disc() is nullptr for another region's disc (those tests skip), and
-// tests that work on every region use any_region_disc().
-Disc* test_disc();
-Disc* any_region_disc();
 
 // This run's own folder: <temp>/gt3r-tests-<pid>-<random>, made as the run starts and removed
 // when it ends (kept, and its path printed, when GT3R_KEEP_TEST_TMP is set). The run also

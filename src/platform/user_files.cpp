@@ -1,7 +1,7 @@
 #include "platform/user_files.h"
 
 #include "platform/android_activity.h"
-#include "platform/recent_discs.h"
+#include "platform/app_paths.h"
 #include "platform/windowless.h"
 #include "base/log.h"
 
@@ -52,7 +52,7 @@ std::string picked_file_name(const std::string& path) {
         if (!name.empty()) return name;
     }
 #endif
-    return disc_file_name(path);
+    return path_file_name(path);
 }
 
 } // namespace gt3r::platform

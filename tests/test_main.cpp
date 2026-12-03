@@ -1,5 +1,4 @@
 // Test runner. Tests live in test_*.cpp and register with TEST().
-// Set GT3R_DISC=/path/to/gt3.iso to also run tests that need game data.
 // Every run writes in its own folder (temp_root), so runs can go at once.
 
 #include "test_framework.h"
@@ -114,33 +113,6 @@ std::vector<TestCase>& registry() {
 int& failures() {
     static int n = 0;
     return n;
-}
-
-Disc* test_disc() {
-    Disc* d = any_region_disc();
-    if (d && d->info().region != Region::America) {
-        static bool told = false;
-        if (!told) std::printf("  GT3R_DISC is a %s disc: the NTSC-U disc tests skip\n", region_name(d->info().region));
-        told = true;
-        return nullptr;
-    }
-    return d;
-}
-
-Disc* any_region_disc() {
-    static std::unique_ptr<Disc> disc;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        if (const char* path = std::getenv("GT3R_DISC")) {
-            try {
-                disc = Disc::open(path);
-            } catch (const std::exception& e) {
-                std::printf("  cannot open GT3R_DISC: %s\n", e.what());
-            }
-        }
-    }
-    return disc.get();
 }
 
 } // namespace gt3r::test

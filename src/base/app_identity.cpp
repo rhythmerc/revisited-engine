@@ -8,7 +8,7 @@ namespace gt3r {
 
 namespace {
 
-AppIdentity defaults() { return {"GT3 Revisited", GT3R_VERSION, "gt3r"}; }
+AppIdentity defaults() { return {"Revisited Engine", GT3R_VERSION, "revisited"}; }
 
 AppIdentity& current() {
     static AppIdentity id = defaults();

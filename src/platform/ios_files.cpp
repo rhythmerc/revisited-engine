@@ -1,6 +1,6 @@
 #include "platform/ios_files.h"
 
-#include "platform/recent_discs.h"
+#include "platform/app_paths.h"
 
 #include <SDL3/SDL.h>
 
@@ -206,29 +206,6 @@ bool show_folder_picker(SDL_Window* window, std::function<void(std::string path)
     return false;
 #endif
 }
-
-bool restore_disc_access(IniDocument& cfg, const std::string& data_dir) {
-#if defined(SDL_PLATFORM_IOS)
-    std::map<std::string, std::string> resumed; // [game] disc is also recent1: one access per file
-    auto restore = [&](const std::string& saved) {
-        auto [it, added] = resumed.try_emplace(saved);
-        if (added) it->second = restored_path(saved, data_dir);
-        return it->second;
-    };
-    bool changed = false;
-    if (auto disc = cfg.get("game", "disc"); disc && !disc->empty())
-        if (std::string path = restore(*disc); path != *disc) cfg.set("game", "disc", path), changed = true;
-    const std::vector<std::string> list = load_recent_discs(cfg);
-    std::vector<std::string> now;
-    for (const std::string& p : list) now.push_back(restore(p));
-    if (now != list) save_recent_discs(cfg, now), changed = true;
-    return changed;
-#else
-    (void)cfg, (void)data_dir;
-    return false;
-#endif
-}
-
 
 bool restore_folder_access(IniDocument& cfg, const char* section, const char* key, const std::string& data_dir) {
 #if defined(SDL_PLATFORM_IOS)

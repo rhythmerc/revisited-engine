@@ -1,49 +1,46 @@
 cmake_minimum_required(VERSION 3.21)
-project(GT3Revisited VERSION 0.9.2 LANGUAGES C CXX)
+project(RevisitedEngine VERSION 0.1.0 LANGUAGES C CXX)
 
-# GT3 Revisited: an open reimplementation of the Gran Turismo 3 engine.
-# No game data is part of this project; everything is read at runtime from
-# the user's own disc image.
+# Revisited Engine: the general-purpose layers of GT3 Revisited's engine (platform, input,
+# rendering, VR, the UI's text and widgets), for apps built on it. An app adds it with
+# add_subdirectory and links revisited::engine (and revisited::ui for the UI toolkit).
+# The code keeps GT3 Revisited's paths and its gt3r namespace, so that project's fixes to these
+# files still apply (docs/UPSTREAM.md).
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-option(GT3R_BUILD_TOOLS "Build the gt3tool command line utility" ON)
-option(GT3R_BUILD_TESTS "Build unit tests" ON)
-option(GT3R_PROGRAM_TOOLS "Developer-only gt3tool commands" OFF)
+set(REVISITED_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+
+option(GT3R_BUILD_TESTS "Build the engine's unit tests (when it is the top-level project)" ${PROJECT_IS_TOP_LEVEL})
 
 if(IOS)
-  # The warnings are the flags below, as on every platform, not Xcode's iOS defaults on top
-  # (-Wshorten-64-to-32).
   set(CMAKE_XCODE_ATTRIBUTE_GCC_WARN_64_TO_32_BIT_CONVERSION NO)
-  # libtool notes every file that compiles to nothing without its option (src/xr without
-  # GT3R_XR, SDL's other platforms); the static libraries pass this (gt3r_engine, SDL3-static).
+  # libtool notes every file that compiles to nothing without its option (src/xr without GT3R_XR).
   set(GT3R_LIBTOOL_QUIET -no_warning_for_no_symbols)
 endif()
 
 include(cmake/Dependencies.cmake)
 
 if(MSVC)
-  # /MP: Visual Studio's MSBuild compiles a project's files one at a time without it.
   add_compile_options(/W4 /permissive- /utf-8 /MP)
-  # fopen/getenv/localtime/sscanf are used portably; silence MSVC's "_s" suggestions.
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
   add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 endif()
 
 # ---------------------------------------------------------------------------
-# Engine library: everything that is not the executable entry point.
+# Engine library: every src/<area>/*.cpp except src/app (the UI toolkit, below).
 # ---------------------------------------------------------------------------
-# Engine sources are picked up per directory so parallel work never has to
-# edit this file: put new code under src/<area>/ (anything except src/app).
-file(GLOB_RECURSE GT3R_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
+file(GLOB_RECURSE GT3R_ENGINE_SOURCES CONFIGURE_DEPENDS ${REVISITED_DIR}/src/*.cpp)
 list(FILTER GT3R_ENGINE_SOURCES EXCLUDE REGEX "/src/app/")
 add_library(gt3r_engine STATIC ${GT3R_ENGINE_SOURCES})
-target_include_directories(gt3r_engine PUBLIC src)
-target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB chdr-static)
+add_library(revisited::engine ALIAS gt3r_engine)
+target_include_directories(gt3r_engine PUBLIC ${REVISITED_DIR}/src)
+target_include_directories(gt3r_engine SYSTEM PRIVATE ${REVISITED_DIR}/third_party/stb)
+target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB)
 if(GT3R_LIBTOOL_QUIET)
   set_target_properties(gt3r_engine PROPERTIES STATIC_LIBRARY_OPTIONS ${GT3R_LIBTOOL_QUIET})
 endif()
@@ -54,9 +51,8 @@ if(APPLE)
   target_link_libraries(gt3r_engine PUBLIC objc) # platform/mac_layer.cpp, mac_dialog.cpp, ios_files.cpp
 endif()
 if(APPLE AND NOT IOS)
-  # formats/mp4_writer.cpp: the video export's MP4 (AVAssetWriter).
   target_link_libraries(gt3r_engine PUBLIC "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
-    "-framework CoreFoundation")
+    "-framework CoreFoundation") # formats/mp4_writer.cpp
 endif()
 if(IOS)
   target_link_libraries(gt3r_engine PUBLIC "-framework UniformTypeIdentifiers") # ios_files.cpp (UTType)
@@ -66,14 +62,11 @@ if(GT3R_XR)
   target_compile_definitions(gt3r_engine PUBLIC GT3R_XR=1)
   target_include_directories(gt3r_engine SYSTEM PUBLIC ${GT3R_OPENXR_INCLUDE_DIR})
 endif()
-# Online play (src/net): Winsock on Windows. The video export's MP4 (formats/mp4_writer.cpp):
-# Media Foundation.
 if(WIN32)
-  target_link_libraries(gt3r_engine PUBLIC ws2_32 mfplat mfreadwrite mfuuid ole32)
+  target_link_libraries(gt3r_engine PUBLIC ws2_32 mfplat mfreadwrite mfuuid ole32) # src/net, mp4_writer
 endif()
 # The OpenGL ES 3.0 renderer (src/render/gpu_gles.*, docs/dev/RENDERING.md "OpenGL ES"): the
-# fallback for PCs whose GPU SDL_GPU has no backend for (no Vulkan). It compiles to nothing
-# without GT3R_GLES.
+# fallback for PCs whose GPU SDL_GPU has no backend for. It compiles to nothing without GT3R_GLES.
 if(WIN32 OR (UNIX AND NOT APPLE AND NOT ANDROID))
   set(_gt3r_gles_default ON)
 else()
@@ -82,174 +75,53 @@ endif()
 option(GT3R_GLES "OpenGL ES 3.0 fallback renderer" ${_gt3r_gles_default})
 if(GT3R_GLES)
   target_compile_definitions(gt3r_engine PUBLIC GT3R_GLES=1)
-  target_include_directories(gt3r_engine SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/khronos)
+  target_include_directories(gt3r_engine SYSTEM PRIVATE ${REVISITED_DIR}/third_party/khronos)
 endif()
 
-# The game's version: project(... VERSION) above is the only source. gt3r_version.h
-# (generated) feeds the window / app metadata, the main menu, the online version
-# checks (docs/dev/ONLINE.md "Versions and updates") and the macOS bundle; Android's
-# build.gradle reads the same line. A local build may add a suffix
-# (-DGT3R_VERSION_SUFFIX=-dev): it still counts as x.y.z for online play, but shows the
-# update notice once a release of x.y.z or later exists.
-set(GT3R_VERSION_SUFFIX "" CACHE STRING "Suffix for local builds, e.g. -dev (empty for releases)")
-if(NOT GT3R_VERSION_SUFFIX STREQUAL "" AND NOT GT3R_VERSION_SUFFIX MATCHES "^-[A-Za-z0-9.]+$")
-  message(FATAL_ERROR "GT3R_VERSION_SUFFIX must look like -dev (got '${GT3R_VERSION_SUFFIX}')")
-endif()
-set(GT3R_VERSION "${PROJECT_VERSION}${GT3R_VERSION_SUFFIX}")
-configure_file(${CMAKE_SOURCE_DIR}/cmake/gt3r_version.h.in ${CMAKE_BINARY_DIR}/generated/gt3r_version.h @ONLY)
-target_include_directories(gt3r_engine PUBLIC ${CMAKE_BINARY_DIR}/generated)
+# The engine's version (base/app_identity.h's default; an app sets its own name and version).
+set(GT3R_VERSION "${PROJECT_VERSION}")
+configure_file(${REVISITED_DIR}/cmake/gt3r_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gt3r_version.h @ONLY)
+target_include_directories(gt3r_engine PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # ---------------------------------------------------------------------------
-# Game executable.
+# UI fonts, compiled in and rasterised at runtime with stb_truetype (public domain):
+# Barlow (SIL OFL 1.1, third_party/fonts/barlow) and the button glyphs of PromptFont
+# (SIL OFL 1.1, third_party/fonts/promptfont).
 # ---------------------------------------------------------------------------
-# App sources (screens self-register via GT3R_REGISTER_SCREEN, so they must be
-# compiled into the executable rather than the static library).
-file(GLOB GT3R_APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/app/*.cpp)
-
-if(ANDROID)
-  # SDL's Android Java glue loads libmain.so.
-  add_library(main SHARED ${GT3R_APP_SOURCES})
-  set(GT3R_APP_TARGET main)
-else()
-  add_executable(gt3r ${GT3R_APP_SOURCES})
-  set(GT3R_APP_TARGET gt3r)
-  if(IOS)
-    # iPhone and iPad (docs/dev/PLATFORMS.md "iOS"), with the Xcode generator. Signing is never
-    # committed: a device build gets the builder's own team and bundle identifier at configure time.
-    # A bundle identifier belongs to the first team that registers it, so the project's own
-    # (org.gt3revisited.gt3r) is only used unsigned (CI), never registered by accident.
-    set(GT3R_IOS_TEAM "" CACHE STRING "Apple development team ID that signs the iOS app (empty: unsigned)")
-    set(GT3R_IOS_BUNDLE_ID "" CACHE STRING "Bundle identifier of a signed iOS build, e.g. com.example.gt3r")
-    if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
-      message(FATAL_ERROR "iOS builds need the Xcode generator (-G Xcode): it signs the app and compiles its icon")
-    endif()
-    if(GT3R_IOS_TEAM STREQUAL "")
-      set(_ios_bundle_id org.gt3revisited.gt3r)
-      set_target_properties(gt3r PROPERTIES XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
-    elseif(GT3R_IOS_BUNDLE_ID STREQUAL "")
-      message(FATAL_ERROR "GT3R_IOS_TEAM is set: also set GT3R_IOS_BUNDLE_ID to an identifier of your own")
-    else()
-      set(_ios_bundle_id ${GT3R_IOS_BUNDLE_ID})
-      set_target_properties(gt3r PROPERTIES
-        XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic
-        XCODE_ATTRIBUTE_DEVELOPMENT_TEAM ${GT3R_IOS_TEAM})
-    endif()
-    set_target_properties(gt3r PROPERTIES
-      MACOSX_BUNDLE TRUE
-      MACOSX_BUNDLE_GUI_IDENTIFIER ${_ios_bundle_id}
-      MACOSX_BUNDLE_BUNDLE_NAME "GT3 Revisited"
-      MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
-      XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${_ios_bundle_id}
-      XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2") # iPhone, iPad
-  elseif(APPLE)
-    set_target_properties(gt3r PROPERTIES
-      MACOSX_BUNDLE TRUE
-      MACOSX_BUNDLE_GUI_IDENTIFIER org.gt3revisited.gt3r
-      MACOSX_BUNDLE_BUNDLE_NAME "GT3 Revisited"
-      MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
-  elseif(WIN32)
-    set_target_properties(gt3r PROPERTIES WIN32_EXECUTABLE TRUE)
-  endif()
-endif()
-target_link_libraries(${GT3R_APP_TARGET} PRIVATE gt3r_engine)
-
-# Windows: ANGLE (OpenGL ES on Direct3D 11) for the OpenGL ES renderer, copied next to gt3r.exe
-# and packaged with it: libEGL.dll, libGLESv2.dll and LICENSE-ANGLE.txt, built with vcpkg by
-# packaging/angle.ps1 as CI's Windows package does. Without it the renderer uses the driver's
-# OpenGL ES.
-set(GT3R_ANGLE_DIR "" CACHE PATH "Windows: folder with ANGLE's libEGL.dll, libGLESv2.dll and LICENSE-ANGLE.txt")
-if(WIN32 AND GT3R_ANGLE_DIR)
-  set(GT3R_ANGLE_FILES ${GT3R_ANGLE_DIR}/libEGL.dll ${GT3R_ANGLE_DIR}/libGLESv2.dll)
-  foreach(f ${GT3R_ANGLE_FILES} ${GT3R_ANGLE_DIR}/LICENSE-ANGLE.txt)
-    if(NOT EXISTS ${f})
-      message(FATAL_ERROR "GT3R_ANGLE_DIR: ${f} is missing")
-    endif()
-  endforeach()
-  add_custom_command(TARGET gt3r POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${GT3R_ANGLE_FILES} $<TARGET_FILE_DIR:gt3r>)
-endif()
-
-# Windows VR builds: the OpenXR loader next to gt3r.exe (cmake/Dependencies.cmake).
-if(GT3R_OPENXR_LOADER)
-  add_custom_command(TARGET gt3r POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${GT3R_OPENXR_LOADER} $<TARGET_FILE_DIR:gt3r>)
-endif()
-
-# UI fonts compiled into the executable, rasterised at runtime with stb_truetype
-# (public domain): Barlow (SIL OFL 1.1, third_party/fonts/barlow) and the button
-# glyphs of PromptFont (SIL OFL 1.1, third_party/fonts/promptfont).
 set(GT3R_UI_FONTS
-  ${CMAKE_SOURCE_DIR}/third_party/fonts/barlow/BarlowSemiCondensed-Medium.ttf
-  ${CMAKE_SOURCE_DIR}/third_party/fonts/barlow/BarlowCondensed-SemiBold.ttf
-  ${CMAKE_SOURCE_DIR}/third_party/fonts/promptfont/promptfont.ttf)
-set(GT3R_UI_FONT_SRC ${CMAKE_BINARY_DIR}/generated/ui_font_data.cpp)
+  ${REVISITED_DIR}/third_party/fonts/barlow/BarlowSemiCondensed-Medium.ttf
+  ${REVISITED_DIR}/third_party/fonts/barlow/BarlowCondensed-SemiBold.ttf
+  ${REVISITED_DIR}/third_party/fonts/promptfont/promptfont.ttf)
+set(GT3R_UI_FONT_SRC ${CMAKE_CURRENT_BINARY_DIR}/generated/ui_font_data.cpp)
 list(JOIN GT3R_UI_FONTS "|" _ui_font_files)
 add_custom_command(OUTPUT ${GT3R_UI_FONT_SRC}
   COMMAND ${CMAKE_COMMAND} -DOUT=${GT3R_UI_FONT_SRC} -DNAMESPACE=gt3r::font_data
           -DNAMES=kBody|kTitle|kPrompt -DFILES=${_ui_font_files}
-          -P ${CMAKE_SOURCE_DIR}/cmake/EmbedFiles.cmake
-  DEPENDS ${GT3R_UI_FONTS} ${CMAKE_SOURCE_DIR}/cmake/EmbedFiles.cmake
+          -P ${REVISITED_DIR}/cmake/EmbedFiles.cmake
+  DEPENDS ${GT3R_UI_FONTS} ${REVISITED_DIR}/cmake/EmbedFiles.cmake
   COMMENT "Embedding UI fonts"
   VERBATIM)
-add_library(gt3r_ui_fonts STATIC ${GT3R_UI_FONT_SRC}) # the game and the unit tests
-target_link_libraries(${GT3R_APP_TARGET} PRIVATE gt3r_ui_fonts)
-target_include_directories(${GT3R_APP_TARGET} SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/stb)
+add_library(gt3r_ui_fonts STATIC ${GT3R_UI_FONT_SRC})
+add_library(revisited::ui_fonts ALIAS gt3r_ui_fonts)
 
-if(GT3R_BUILD_TOOLS AND NOT ANDROID AND NOT IOS)
-  # The online relay server (also builds on its own: tools/gt3r-relay/CMakeLists.txt).
-  add_executable(gt3r-relay tools/gt3r-relay/main.cpp src/net/socket.cpp src/net/protocol.cpp
-                 src/net/rendezvous.cpp src/net/relay_server.cpp src/net/geoip.cpp)
-  target_include_directories(gt3r-relay PRIVATE src)
-  if(WIN32)
-    target_link_libraries(gt3r-relay PRIVATE ws2_32)
-  endif()
-  file(GLOB GT3TOOL_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/gt3tool/*.cpp)
-  add_executable(gt3tool ${GT3TOOL_SOURCES})
-  target_link_libraries(gt3tool PRIVATE gt3r_engine)
-  if(GT3R_PROGRAM_TOOLS)
-    target_compile_definitions(gt3tool PRIVATE GT3R_PROGRAM_TOOLS)
-  endif()
-endif()
+# The UI toolkit (src/app: text, widgets, button prompts, the touch overlay, the OpenGL ES probe).
+file(GLOB GT3R_UI_SOURCES CONFIGURE_DEPENDS ${REVISITED_DIR}/src/app/*.cpp)
+add_library(gt3r_ui STATIC ${GT3R_UI_SOURCES})
+add_library(revisited::ui ALIAS gt3r_ui)
+target_link_libraries(gt3r_ui PUBLIC gt3r_engine gt3r_ui_fonts)
+target_include_directories(gt3r_ui SYSTEM PRIVATE ${REVISITED_DIR}/third_party/stb)
 
-# Optional developer tools that are not part of every checkout: any
-# tools/<name>/devtool.cmake is included (none of them is needed to build or
-# test the game).
-if(NOT ANDROID AND NOT IOS)
-  file(GLOB GT3R_DEVTOOL_SCRIPTS ${CMAKE_SOURCE_DIR}/tools/*/devtool.cmake)
-  foreach(_devtool ${GT3R_DEVTOOL_SCRIPTS})
-    include(${_devtool})
-  endforeach()
+# Windows VR builds: the OpenXR loader an app copies next to its executable (cmake/Dependencies.cmake).
+if(GT3R_OPENXR_LOADER AND NOT PROJECT_IS_TOP_LEVEL)
+  set(GT3R_OPENXR_LOADER ${GT3R_OPENXR_LOADER} PARENT_SCOPE)
 endif()
 
 if(GT3R_BUILD_TESTS AND NOT ANDROID AND NOT IOS)
   enable_testing()
-  file(GLOB GT3R_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*.cpp)
+  file(GLOB GT3R_TEST_SOURCES CONFIGURE_DEPENDS ${REVISITED_DIR}/tests/*.cpp)
   add_executable(gt3r_tests ${GT3R_TEST_SOURCES})
-  target_link_libraries(gt3r_tests PRIVATE gt3r_engine)
-  # Our screens' text and button prompts (tests/test_button_prompts.cpp), with the embedded fonts; the online lobby without
-  # a game (tests/test_online_lobby.cpp: it builds without the app's App).
-  target_sources(gt3r_tests PRIVATE src/app/ui.cpp src/app/ui_font.cpp src/app/button_prompts.cpp src/app/menu_widgets.cpp
-                 src/app/online_lobby.cpp src/app/text_keyboard.cpp src/app/screen_touch_overlay.cpp)
-  target_link_libraries(gt3r_tests PRIVATE gt3r_ui_fonts)
-  target_include_directories(gt3r_tests SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/stb)
-  # Disc tests that load files from the source tree (examples/mods/...).
-  target_compile_definitions(gt3r_tests PRIVATE GT3R_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  target_link_libraries(gt3r_tests PRIVATE gt3r_ui)
+  target_include_directories(gt3r_tests SYSTEM PRIVATE ${REVISITED_DIR}/third_party/stb)
+  target_compile_definitions(gt3r_tests PRIVATE GT3R_SOURCE_DIR="${REVISITED_DIR}")
   add_test(NAME unit COMMAND gt3r_tests)
 endif()
-
-# Fuzz targets for untrusted input (downloaded mod cars, network data): tests/fuzz/fuzz.cpp.
-# Configure a separate tree with -fsanitize=address,undefined (see the file's header).
-option(GT3R_FUZZ "Build the gt3r_fuzz targets" OFF)
-option(GT3R_LIBFUZZER "Link gt3r_fuzz with clang's libFuzzer (coverage guided)" OFF)
-if(GT3R_FUZZ AND NOT ANDROID AND NOT IOS)
-  add_executable(gt3r_fuzz tests/fuzz/fuzz.cpp)
-  target_link_libraries(gt3r_fuzz PRIVATE gt3r_engine)
-  if(GT3R_LIBFUZZER)
-    target_compile_definitions(gt3r_fuzz PRIVATE GT3R_LIBFUZZER)
-    target_compile_options(gt3r_fuzz PRIVATE -fsanitize=fuzzer)
-    target_link_options(gt3r_fuzz PRIVATE -fsanitize=fuzzer)
-  endif()
-endif()
-
-# Icons, Info.plist and install rules for release packages.
-include(cmake/Packaging.cmake)
