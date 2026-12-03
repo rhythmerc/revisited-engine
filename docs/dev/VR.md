@@ -120,7 +120,9 @@ image of two layers each at the runtime's recommended size (`XrSystemSpaceWarpPr
 420x440), and `end_frame` chains an `XrCompositionLayerSpaceWarpInfoFB` to each eye's projection view: those images'
 layer, depth 0..1 at `z0` and `z1` metres (reversed depth: z0 > z1, either may be infinite), and an identity
 `appSpaceDeltaPose` (the seated space never moves; a game moving the world folds that into its vectors). The motion
-is each pixel's in normalized device coordinates, this frame's minus the last's, the head's own movement left out.
+is each pixel's in normalized device coordinates, where it is in this frame's eyes minus where it was in the last
+frame's: the head's movement in it too (the runtime takes that out itself; vectors without it smear the picture as
+the head moves), y up the image as SDL_GPU's clip space has it.
 The runtime then runs the game at half the refresh and makes the frames between; a frame without them is shown as
 it is.
 

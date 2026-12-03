@@ -178,8 +178,8 @@ public:
     // Space warp (Settings::space_warp, when the runtime has it): with the eyes of a frame, its motion vectors and
     // depth, for the runtime to make the frames between from. In a frame drawn into eye_array(), the images to draw
     // them into: two layers each (layer i eye i, multiview), `width` x `height`. Motion: each pixel's movement since
-    // the last frame in normalized device coordinates, this frame's minus the last's (rgb); the head's own movement
-    // left out. Depth: from 0 to 1, `z0` and `z1` metres away (either may be infinite; reversed depth: z0 > z1). A
+    // the last frame in normalized device coordinates, where it is in this frame's eyes minus where it was in the
+    // last frame's (rgb; y up the image, as SDL_GPU's clip space), the head's movement in it too. Depth: from 0 to 1, `z0` and `z1` metres away (either may be infinite; reversed depth: z0 > z1). A
     // frame without them is shown as it is; null textures when space warp is off or the images cannot be had.
     struct SpaceWarpTargets {
         SDL_GPUTexture* motion = nullptr;
