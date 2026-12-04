@@ -212,6 +212,9 @@ public:
     void rumble(float low, float high, Uint32 ms);
     // Where the pointer hits the screen this frame, (u, v) in 0..1 from the top left.
     bool pointer(float& u, float& v, bool& pressed) const;
+    // A controller's aim this frame (`hand` 0 left, 1 right), in the seated space: the way it points is its -z. False
+    // while it is not tracked.
+    bool aim(int hand, Pose& pose) const;
     // Settings::wheel: both grips hold the steering wheel this frame. The pad's left stick x then reads its turn, -1..1
     // of half `wheel_degrees` (the hands' roll, no dead zone): an app that filters a stick's steering takes it as is.
     bool wheel_held() const;

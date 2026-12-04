@@ -387,6 +387,12 @@ bool Session::pointer(float& u, float& v, bool& pressed) const {
     return pointer_on_;
 }
 
+bool Session::aim(int hand, Pose& pose) const {
+    if (hand < 0 || hand > 1 || !impl_->input.aim_valid[hand]) return false;
+    pose = impl_->input.aim[hand];
+    return true;
+}
+
 bool Session::wheel_held() const { return impl_->input.wheel_held; }
 
 } // namespace gt3r::xr
