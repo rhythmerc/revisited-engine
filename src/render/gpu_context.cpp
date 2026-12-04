@@ -241,6 +241,9 @@ GpuContext::~GpuContext() {
     }
     if (renderer_) SDL_DestroyRenderer(renderer_); // releases the window claim
     if (device_) SDL_DestroyGPUDevice(device_);
+#if GT3R_XR
+    xr::Session::release_device(xr_request_);
+#endif
 }
 
 SDL_GPUShader* GpuContext::make_shader(Stage stage) {

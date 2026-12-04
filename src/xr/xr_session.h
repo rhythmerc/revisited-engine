@@ -119,6 +119,9 @@ public:
     // wait a second and try again (desktops, for a while: the runtime has a headset, but its
     // compositor may still be starting, as SteamVR's is just after it starts).
     static bool retry_device(int attempt);
+    // After the device made with prepare_device's properties is destroyed: its OpenXR instance, which SDL leaves (the
+    // loader allows one at a time, so a device after it needs this).
+    static void release_device(DeviceRequest& req);
     // The [vr] runtime choices besides auto that this computer has, as (setting, name): Windows,
     // SteamVR and Meta's when installed; elsewhere none.
     static std::vector<std::pair<std::string, std::string>> runtime_choices();

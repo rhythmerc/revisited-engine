@@ -284,6 +284,16 @@ bool Session::retry_device(int attempt) {
 #endif
 }
 
+void Session::release_device(DeviceRequest& req) {
+    if (!req.instance) return;
+    // (SDL's device keeps the loader loaded.)
+    auto gipa = reinterpret_cast<PFN_xrGetInstanceProcAddr>(SDL_OpenXR_GetXrGetInstanceProcAddr());
+    PFN_xrDestroyInstance destroy = nullptr;
+    if (gipa) gipa(XrInstance(req.instance), "xrDestroyInstance", reinterpret_cast<PFN_xrVoidFunction*>(&destroy));
+    if (destroy) destroy(XrInstance(req.instance));
+    req.instance = 0, req.system = 0;
+}
+
 bool Session::prepare_device(SDL_PropertiesID props, DeviceRequest& req) {
     if (!choose_runtime(req.runtime)) return false;
     if (!SDL_OpenXR_LoadLibrary()) {
@@ -710,7 +720,7 @@ Session::~Session() {
     for (XrSpace* sp : {&x.local, &x.base_local, &x.view_space})
         if (*sp) x.xrDestroySpace(*sp), *sp = XR_NULL_HANDLE;
     if (x.session) x.xrDestroySession(x.session); // (allowed in any state)
-    // The instance belongs to the GPU device (SDL destroys it with the device).
+    // The instance outlives the GPU device: release_device destroys it after the device.
 }
 
 void Session::set_settings(const Settings& s) {
