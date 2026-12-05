@@ -37,6 +37,9 @@ const char* const kOptionalExtensions[] = {
     XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME,
     kFoveationVulkan,
     XR_FB_SPACE_WARP_EXTENSION_NAME,
+#ifdef XR_FB_haptic_pcm
+    XR_FB_HAPTIC_PCM_EXTENSION_NAME,
+#endif
 };
 
 float clampf(float v, float lo, float hi) { return std::isfinite(v) ? std::clamp(v, lo, hi) : lo; }
@@ -367,6 +370,9 @@ bool Session::Impl::load_functions() {
     opt("xrCreateFoveationProfileFB", xrCreateFoveationProfileFB);
     opt("xrDestroyFoveationProfileFB", xrDestroyFoveationProfileFB);
     opt("xrUpdateSwapchainFB", xrUpdateSwapchainFB);
+#ifdef XR_FB_haptic_pcm
+    opt("xrGetDeviceSampleRateFB", xrGetDeviceSampleRateFB);
+#endif
     return ok;
 }
 
@@ -601,6 +607,9 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
         foveation_exts += e == XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME || e == XR_FB_FOVEATION_EXTENSION_NAME ||
                           e == XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME || e == kFoveationVulkan;
         x.space_warp = x.space_warp || e == XR_FB_SPACE_WARP_EXTENSION_NAME;
+#ifdef XR_FB_haptic_pcm
+        x.haptic_pcm = x.haptic_pcm || e == XR_FB_HAPTIC_PCM_EXTENSION_NAME;
+#endif
     }
     x.foveation = foveation_exts == 4 && x.xrCreateFoveationProfileFB && x.xrDestroyFoveationProfileFB && x.xrUpdateSwapchainFB &&
                   SDL_GetBooleanProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN, false);

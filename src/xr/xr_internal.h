@@ -69,6 +69,9 @@ struct Input {
     // Rumble from the virtual gamepad (0..1 per side), re-sent every frame while on.
     float rumble[2] = {};
     Uint64 rumble_until = 0;
+    // The app's own vibration (Session::haptic_waveform, vibrate): until then, the rumble is not renewed over it.
+    Uint64 haptics_until = 0;
+    float haptic_rate[2] = {}; // each hand's waveform samples a second, once the runtime has said
     SDL_JoystickID pad_id = 0;
     SDL_Joystick* pad = nullptr;
 };
@@ -106,6 +109,11 @@ struct Session::Impl {
     float warp_z0 = 0, warp_z1 = 0; // metres at depth 0 and at depth 1
     std::vector<float> rates;
     float rate = 72;
+    // XR_FB_haptic_pcm (optional): the controllers' vibration as a waveform (Session::haptic_waveform)
+    bool haptic_pcm = false;
+#ifdef XR_FB_haptic_pcm
+    PFN_xrGetDeviceSampleRateFB xrGetDeviceSampleRateFB = nullptr;
+#endif
     // XR_VALVE_frame_controller_interaction (optional): Steam Frame controllers' own bindings
     bool frame_controllers = false;
 

@@ -364,7 +364,7 @@ void Session::update_input(double dt, bool pointer_allowed) {
 
     // Rumble, renewed every frame while the game asks for it (SDL stops it with zeros). Both hands play the
     // stronger motor: a controller in each hand turns any split between the motors into a side.
-    const float amp = live ? std::clamp(std::max(in.rumble[0], in.rumble[1]), 0.0f, 1.0f) : 0.0f;
+    const float amp = live && SDL_GetTicks() >= in.haptics_until ? std::clamp(std::max(in.rumble[0], in.rumble[1]), 0.0f, 1.0f) : 0.0f;
     for (int h = 0; h < 2 && amp > 0.01f; ++h) {
         auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
         hi.action = in.haptic;
@@ -375,6 +375,77 @@ void Session::update_input(double dt, bool pointer_allowed) {
         v.frequency = XR_FREQUENCY_UNSPECIFIED;
         x.xrApplyHapticFeedback(x.session, &hi, reinterpret_cast<const XrHapticBaseHeader*>(&v));
     }
+}
+
+float Session::haptic_rate(int hand) {
+    Impl& x = *impl_;
+    if (hand < 0 || hand > 1 || !x.haptic_pcm || !x.session) return 0;
+    Input& in = x.input;
+#ifdef XR_FB_haptic_pcm
+    // Asked until the runtime answers (a controller not yet on has none).
+    if (in.haptic_rate[hand] <= 0 && x.xrGetDeviceSampleRateFB) {
+        auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
+        hi.action = in.haptic;
+        hi.subactionPath = in.hand[hand];
+        auto rate = xr_init<XrDevicePcmSampleRateGetInfoFB>(XR_TYPE_DEVICE_PCM_SAMPLE_RATE_GET_INFO_FB);
+        if (XR_SUCCEEDED(x.xrGetDeviceSampleRateFB(x.session, &hi, &rate)) && rate.sampleRate > 0) {
+            in.haptic_rate[hand] = rate.sampleRate;
+            LOG_INFO("VR: %s controller's vibration: %.0f samples a second", hand ? "right" : "left", double(rate.sampleRate));
+        }
+    }
+#endif
+    return in.haptic_rate[hand];
+}
+
+int Session::haptic_waveform(int hand, const float* samples, int count, bool replace) {
+    Impl& x = *impl_;
+    const float rate = haptic_rate(hand);
+    if (rate <= 0 || count <= 0 || !samples) return 0;
+#ifdef XR_FB_haptic_pcm
+    Input& in = x.input;
+    auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
+    hi.action = in.haptic;
+    hi.subactionPath = in.hand[hand];
+    u32 taken = 0;
+    auto pcm = xr_init<XrHapticPcmVibrationFB>(XR_TYPE_HAPTIC_PCM_VIBRATION_FB);
+    pcm.bufferSize = u32(std::min(count, int(XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB)));
+    pcm.buffer = samples;
+    pcm.sampleRate = rate;
+    pcm.append = replace ? XR_FALSE : XR_TRUE;
+    pcm.samplesConsumed = &taken;
+    if (XR_FAILED(x.xrApplyHapticFeedback(x.session, &hi, reinterpret_cast<const XrHapticBaseHeader*>(&pcm)))) return 0;
+    in.haptics_until = SDL_GetTicks() + Uint64(1000.0 * double(count) / double(rate)) + 100;
+    return int(taken);
+#else
+    (void)x, (void)replace;
+    return 0;
+#endif
+}
+
+void Session::vibrate(int hand, float amplitude, float hz, float seconds) {
+    Impl& x = *impl_;
+    if (hand < 0 || hand > 1 || !x.session) return;
+    Input& in = x.input;
+    auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
+    hi.action = in.haptic;
+    hi.subactionPath = in.hand[hand];
+    auto v = xr_init<XrHapticVibration>(XR_TYPE_HAPTIC_VIBRATION);
+    v.amplitude = std::clamp(amplitude, 0.0f, 1.0f);
+    v.duration = XrDuration(std::max(seconds, 0.0f) * 1e9f);
+    v.frequency = hz > 0 ? hz : XR_FREQUENCY_UNSPECIFIED;
+    x.xrApplyHapticFeedback(x.session, &hi, reinterpret_cast<const XrHapticBaseHeader*>(&v));
+    in.haptics_until = SDL_GetTicks() + Uint64(std::max(seconds, 0.0f) * 1000.0f) + 100;
+}
+
+void Session::stop_vibration(int hand) {
+    Impl& x = *impl_;
+    if (hand < 0 || hand > 1 || !x.session) return;
+    Input& in = x.input;
+    auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
+    hi.action = in.haptic;
+    hi.subactionPath = in.hand[hand];
+    x.xrStopHapticFeedback(x.session, &hi);
+    in.haptics_until = 0;
 }
 
 void Session::rumble(float low, float high, Uint32 ms) {

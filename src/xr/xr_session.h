@@ -213,6 +213,17 @@ public:
     // screen: while it does, its trigger clicks there instead of acting as the pad's trigger.
     void update_input(double dt, bool pointer_allowed);
     void rumble(float low, float high, Uint32 ms);
+    // The controllers' own vibration (`hand` 0 left, 1 right), for an app that makes its own: while it plays, the
+    // virtual gamepad's rumble is not renewed over it.
+    // A waveform, when the runtime takes one (XR_FB_haptic_pcm): haptic_rate is the samples a second the hand's
+    // controller plays (0: no waveforms here; vibrate only). haptic_waveform queues `count` samples (-1..1) after what
+    // is still playing, or with `replace` in its place, and returns how many were taken: fewer when the queue is full
+    // (the rest to be given again later), 0 when none can be.
+    float haptic_rate(int hand);
+    int haptic_waveform(int hand, const float* samples, int count, bool replace = false);
+    // A steady vibration: `amplitude` 0..1 at `hz` (0: the controller's own choice) for `seconds` (any runtime).
+    void vibrate(int hand, float amplitude, float hz, float seconds);
+    void stop_vibration(int hand);
     // Where the pointer hits the screen this frame, (u, v) in 0..1 from the top left.
     bool pointer(float& u, float& v, bool& pressed) const;
     // A controller's aim this frame (`hand` 0 left, 1 right), in the seated space: the way it points is its -z. False
