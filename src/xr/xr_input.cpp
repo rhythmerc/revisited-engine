@@ -136,6 +136,8 @@ bool Session::Impl::create_input() {
               action(in.aim_pose, "aim_pose", "Pointer", XR_ACTION_TYPE_POSE_INPUT, true) &&
               action(in.haptic, "haptic", "Vibration", XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
     if (!ok) return false;
+    if (!action(in.haptic_layer, "haptic_layer", "Vibration (second)", XR_ACTION_TYPE_VIBRATION_OUTPUT, true))
+        in.haptic_layer = XR_NULL_HANDLE;
 
     for (const ControllerBindings& c : kControllers) {
         if (c.frame_extension && !frame_controllers) continue;
@@ -153,6 +155,7 @@ bool Session::Impl::create_input() {
             bind(in.grip_pose, h + "input/grip/pose");
             bind(in.aim_pose, h + "input/aim/pose");
             bind(in.haptic, h + "output/haptic");
+            if (in.haptic_layer) bind(in.haptic_layer, h + "output/haptic");
         }
         bind_if(in.a, c.a);
         bind_if(in.b, c.b);
@@ -165,7 +168,16 @@ bool Session::Impl::create_input() {
         sb.countSuggestedBindings = u32(b.size());
         sb.suggestedBindings = b.data();
         // (Only Touch's must be taken: a runtime refusing the others leaves those controllers unbound.)
-        if (!check(xrSuggestInteractionProfileBindings(instance, &sb), c.profile) && &c == kControllers) return false;
+        bool taken = XR_SUCCEEDED(xrSuggestInteractionProfileBindings(instance, &sb));
+        if (!taken && in.haptic_layer) {
+            // Without the second vibration action, which a runtime may refuse on an output already bound.
+            LOG_WARN("VR: %s: bindings refused with a second vibration action; again without it", c.profile);
+            b.erase(std::remove_if(b.begin(), b.end(), [&](const XrActionSuggestedBinding& s) { return s.action == in.haptic_layer; }), b.end());
+            sb.countSuggestedBindings = u32(b.size()), sb.suggestedBindings = b.data();
+            taken = XR_SUCCEEDED(xrSuggestInteractionProfileBindings(instance, &sb));
+            if (taken && &c == kControllers) in.haptic_layer = XR_NULL_HANDLE;
+        }
+        if (!check(taken ? XR_SUCCESS : XR_ERROR_VALIDATION_FAILURE, c.profile) && &c == kControllers) return false;
     }
 
     auto ai = xr_init<XrSessionActionSetsAttachInfo>(XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO);
@@ -397,14 +409,17 @@ float Session::haptic_rate(int hand) {
     return in.haptic_rate[hand];
 }
 
-int Session::haptic_waveform(int hand, const float* samples, int count, bool replace) {
+bool Session::haptic_layer() const { return impl_->input.haptic_layer != XR_NULL_HANDLE; }
+
+int Session::haptic_waveform(int hand, const float* samples, int count, bool replace, int output) {
     Impl& x = *impl_;
     const float rate = haptic_rate(hand);
     if (rate <= 0 || count <= 0 || !samples) return 0;
 #ifdef XR_FB_haptic_pcm
     Input& in = x.input;
+    if (output == 1 && !in.haptic_layer) return 0;
     auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
-    hi.action = in.haptic;
+    hi.action = output == 1 ? in.haptic_layer : in.haptic;
     hi.subactionPath = in.hand[hand];
     u32 taken = 0;
     auto pcm = xr_init<XrHapticPcmVibrationFB>(XR_TYPE_HAPTIC_PCM_VIBRATION_FB);
@@ -417,7 +432,7 @@ int Session::haptic_waveform(int hand, const float* samples, int count, bool rep
     in.haptics_until = SDL_GetTicks() + Uint64(1000.0 * double(count) / double(rate)) + 100;
     return int(taken);
 #else
-    (void)x, (void)replace;
+    (void)x, (void)replace, (void)output;
     return 0;
 #endif
 }
@@ -457,9 +472,10 @@ Session::HapticParametric Session::haptic_parametric_properties(int hand) {
 
 bool Session::haptic_parametric(int hand, const HapticPoint* amplitude, int amplitude_count, const HapticPoint* frequency,
                                 int frequency_count, const HapticClick* clicks, int click_count, HapticFrame frame,
-                                float min_hz, float max_hz) {
+                                float min_hz, float max_hz, int output) {
     Impl& x = *impl_;
     if (hand < 0 || hand > 1 || !x.haptic_parametric || !x.session || amplitude_count <= 0) return false;
+    if (output == 1 && !x.input.haptic_layer) return false;
 #ifdef XR_EXT_haptic_parametric
     constexpr int kMost = int(XR_HAPTIC_PARAMETRIC_MAX_POINTS_TRANSIENTS_EXT);
     const auto ns = [](double s) { return XrDuration(std::llround(std::max(s, 0.0) * 1e9)); };
@@ -470,7 +486,7 @@ bool Session::haptic_parametric(int hand, const HapticPoint* amplitude, int ampl
     for (int i = 0; i < std::min(click_count, kMost); ++i)
         t.push_back({ns(clicks[i].seconds), std::clamp(clicks[i].amplitude, 0.0f, 1.0f), std::clamp(clicks[i].sharpness, 0.0f, 1.0f)});
     auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
-    hi.action = x.input.haptic;
+    hi.action = output == 1 ? x.input.haptic_layer : x.input.haptic;
     hi.subactionPath = x.input.hand[hand];
     auto v = xr_init<XrHapticParametricVibrationEXT>(XR_TYPE_HAPTIC_PARAMETRIC_VIBRATION_EXT);
     v.amplitudePointCount = u32(a.size()), v.amplitudePoints = a.data();
@@ -496,17 +512,18 @@ bool Session::haptic_parametric(int hand, const HapticPoint* amplitude, int ampl
     x.input.haptics_until = SDL_GetTicks() + Uint64(until * 1000.0) + 100;
     return true;
 #else
-    (void)amplitude, (void)frequency, (void)frequency_count, (void)clicks, (void)click_count, (void)frame, (void)min_hz, (void)max_hz;
+    (void)amplitude, (void)frequency, (void)frequency_count, (void)clicks, (void)click_count, (void)frame, (void)min_hz, (void)max_hz, (void)output;
     return false;
 #endif
 }
 
-void Session::stop_vibration(int hand) {
+void Session::stop_vibration(int hand, int output) {
     Impl& x = *impl_;
     if (hand < 0 || hand > 1 || !x.session) return;
     Input& in = x.input;
+    if (output == 1 && !in.haptic_layer) return;
     auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
-    hi.action = in.haptic;
+    hi.action = output == 1 ? in.haptic_layer : in.haptic;
     hi.subactionPath = in.hand[hand];
     x.xrStopHapticFeedback(x.session, &hi);
     in.haptics_until = 0;

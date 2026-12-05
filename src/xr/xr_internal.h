@@ -55,6 +55,9 @@ struct Input {
     XrAction trigger = XR_NULL_HANDLE, squeeze = XR_NULL_HANDLE, stick = XR_NULL_HANDLE, stick_click = XR_NULL_HANDLE;
     XrAction a = XR_NULL_HANDLE, b = XR_NULL_HANDLE, x = XR_NULL_HANDLE, y = XR_NULL_HANDLE, menu = XR_NULL_HANDLE;
     XrAction grip_pose = XR_NULL_HANDLE, aim_pose = XR_NULL_HANDLE, haptic = XR_NULL_HANDLE;
+    // A second vibration action on the same outputs (Session::haptic_waveform's `output` 1); null where the runtime
+    // refuses the binding.
+    XrAction haptic_layer = XR_NULL_HANDLE;
     XrSpace grip_space[2] = {}, aim_space[2] = {};
     // Last frame's controller state.
     float trigger_v[2] = {}, squeeze_v[2] = {};
