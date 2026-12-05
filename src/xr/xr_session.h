@@ -256,6 +256,9 @@ public:
     // Settings::wheel: both grips hold the steering wheel this frame. The pad's left stick x then reads its turn, -1..1
     // of half `wheel_degrees` (the hands' roll, no dead zone): an app that filters a stick's steering takes it as is.
     bool wheel_held() const;
+    // The hands' turn of the steering wheel while held, degrees (right +), not limited to the lock: past half
+    // `wheel_degrees` the steering stays at its end while this goes on. 0 when not held.
+    float wheel_turn() const;
     // The pointer is over something the page takes clicks on (App::xr_pointer, each frame): A
     // pressed there clicks as the trigger does instead of being the pad's A.
     void set_a_clicks(bool on) { a_clicks_ = on; }

@@ -530,6 +530,10 @@ bool Session::aim(int hand, Pose& pose) const {
 
 bool Session::wheel_held() const { return impl_->input.wheel_held; }
 
+float Session::wheel_turn() const {
+    return impl_->input.wheel_held ? impl_->input.wheel_angle * 180.0f / kPi : 0.0f;
+}
+
 } // namespace gt3r::xr
 
 #endif // GT3R_XR
