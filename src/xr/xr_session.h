@@ -223,6 +223,30 @@ public:
     int haptic_waveform(int hand, const float* samples, int count, bool replace = false);
     // A steady vibration: `amplitude` 0..1 at `hz` (0: the controller's own choice) for `seconds` (any runtime).
     void vibrate(int hand, float amplitude, float hz, float seconds);
+    // Parametric vibration, when the runtime takes it (XR_EXT_haptic_parametric): an amplitude and a frequency over
+    // time, each 0..1 and drawn straight between its points, and clicks. A point's time is seconds from the event's
+    // start. A Whole event is given at once; a stream is First (it starts the event; at least first_frame seconds of
+    // it), then Middle frames each before the last runs out (every ideal_frame seconds; a late one picks up where
+    // playing is, after the last values held for 50 ms), then Last, or stop_vibration. The frequency's 0..1 spans
+    // min_hz..max_hz (First or Whole only; 0: the controller's own range). At most 500 of each a call. False: refused.
+    struct HapticPoint {
+        double seconds = 0;
+        float value = 0;
+    };
+    struct HapticClick {
+        double seconds = 0;
+        float amplitude = 1, sharpness = 0.5f; // 0..1 each
+    };
+    enum class HapticFrame { Whole, First, Middle, Last };
+    struct HapticParametric {
+        bool available = false;
+        float min_hz = 0, max_hz = 0;            // the controller's range (0: not said)
+        double ideal_frame = 0, first_frame = 0; // s (0: any)
+    };
+    HapticParametric haptic_parametric_properties(int hand);
+    bool haptic_parametric(int hand, const HapticPoint* amplitude, int amplitude_count, const HapticPoint* frequency,
+                           int frequency_count, const HapticClick* clicks, int click_count, HapticFrame frame,
+                           float min_hz = 0, float max_hz = 0);
     void stop_vibration(int hand);
     // Where the pointer hits the screen this frame, (u, v) in 0..1 from the top left.
     bool pointer(float& u, float& v, bool& pressed) const;

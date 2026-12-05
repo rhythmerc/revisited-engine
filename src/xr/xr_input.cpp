@@ -437,6 +437,70 @@ void Session::vibrate(int hand, float amplitude, float hz, float seconds) {
     in.haptics_until = SDL_GetTicks() + Uint64(std::max(seconds, 0.0f) * 1000.0f) + 100;
 }
 
+Session::HapticParametric Session::haptic_parametric_properties(int hand) {
+    Impl& x = *impl_;
+    HapticParametric out;
+    if (hand < 0 || hand > 1 || !x.haptic_parametric || !x.session) return out;
+#ifdef XR_EXT_haptic_parametric
+    auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
+    hi.action = x.input.haptic;
+    hi.subactionPath = x.input.hand[hand];
+    auto p = xr_init<XrHapticParametricPropertiesEXT>(XR_TYPE_HAPTIC_PARAMETRIC_PROPERTIES_EXT);
+    if (XR_SUCCEEDED(x.xrHapticParametricGetPropertiesEXT(x.session, &hi, &p))) {
+        out.available = true;
+        out.min_hz = p.minFrequencyHz, out.max_hz = p.maxFrequencyHz;
+        out.ideal_frame = double(p.idealFrameSubmissionRate) / 1e9, out.first_frame = double(p.minimumFirstFrameDuration) / 1e9;
+    }
+#endif
+    return out;
+}
+
+bool Session::haptic_parametric(int hand, const HapticPoint* amplitude, int amplitude_count, const HapticPoint* frequency,
+                                int frequency_count, const HapticClick* clicks, int click_count, HapticFrame frame,
+                                float min_hz, float max_hz) {
+    Impl& x = *impl_;
+    if (hand < 0 || hand > 1 || !x.haptic_parametric || !x.session || amplitude_count <= 0) return false;
+#ifdef XR_EXT_haptic_parametric
+    constexpr int kMost = int(XR_HAPTIC_PARAMETRIC_MAX_POINTS_TRANSIENTS_EXT);
+    const auto ns = [](double s) { return XrDuration(std::llround(std::max(s, 0.0) * 1e9)); };
+    std::vector<XrHapticParametricPointEXT> a, f;
+    std::vector<XrHapticParametricTransientEXT> t;
+    for (int i = 0; i < std::min(amplitude_count, kMost); ++i) a.push_back({ns(amplitude[i].seconds), std::clamp(amplitude[i].value, 0.0f, 1.0f)});
+    for (int i = 0; i < std::min(frequency_count, kMost); ++i) f.push_back({ns(frequency[i].seconds), std::clamp(frequency[i].value, 0.0f, 1.0f)});
+    for (int i = 0; i < std::min(click_count, kMost); ++i)
+        t.push_back({ns(clicks[i].seconds), std::clamp(clicks[i].amplitude, 0.0f, 1.0f), std::clamp(clicks[i].sharpness, 0.0f, 1.0f)});
+    auto hi = xr_init<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
+    hi.action = x.input.haptic;
+    hi.subactionPath = x.input.hand[hand];
+    auto v = xr_init<XrHapticParametricVibrationEXT>(XR_TYPE_HAPTIC_PARAMETRIC_VIBRATION_EXT);
+    v.amplitudePointCount = u32(a.size()), v.amplitudePoints = a.data();
+    v.frequencyPointCount = u32(f.size()), v.frequencyPoints = f.empty() ? nullptr : f.data();
+    v.transientCount = u32(t.size()), v.transients = t.empty() ? nullptr : t.data();
+    const bool starts = frame == HapticFrame::Whole || frame == HapticFrame::First;
+    if (starts && min_hz > 0 && max_hz > 0) { // both or neither, within 1..1000 Hz, the larger second
+        v.minFrequencyHz = std::clamp(std::min(min_hz, max_hz), float(XR_HAPTIC_PARAMETRIC_FREQUENCY_MIN_HZ_EXT), float(XR_HAPTIC_PARAMETRIC_FREQUENCY_MAX_HZ_EXT));
+        v.maxFrequencyHz = std::clamp(std::max(min_hz, max_hz), float(XR_HAPTIC_PARAMETRIC_FREQUENCY_MIN_HZ_EXT), float(XR_HAPTIC_PARAMETRIC_FREQUENCY_MAX_HZ_EXT));
+    } else {
+        v.minFrequencyHz = v.maxFrequencyHz = XR_FREQUENCY_UNSPECIFIED;
+    }
+    v.streamFrameType = frame == HapticFrame::First    ? XR_HAPTIC_PARAMETRIC_STREAM_FRAME_TYPE_FIRST_FRAME_EXT
+                        : frame == HapticFrame::Middle ? XR_HAPTIC_PARAMETRIC_STREAM_FRAME_TYPE_INTERMEDIATE_FRAME_EXT
+                        : frame == HapticFrame::Last   ? XR_HAPTIC_PARAMETRIC_STREAM_FRAME_TYPE_LAST_FRAME_EXT
+                                                       : XR_HAPTIC_PARAMETRIC_STREAM_FRAME_TYPE_NONE_EXT;
+    const XrResult r = x.xrApplyHapticFeedback(x.session, &hi, reinterpret_cast<const XrHapticBaseHeader*>(&v));
+    if (XR_FAILED(r)) {
+        LOG_WARN("VR: parametric vibration refused (%d)", int(r));
+        return false;
+    }
+    const double until = a.back().time / 1e9;
+    x.input.haptics_until = SDL_GetTicks() + Uint64(until * 1000.0) + 100;
+    return true;
+#else
+    (void)amplitude, (void)frequency, (void)frequency_count, (void)clicks, (void)click_count, (void)frame, (void)min_hz, (void)max_hz;
+    return false;
+#endif
+}
+
 void Session::stop_vibration(int hand) {
     Impl& x = *impl_;
     if (hand < 0 || hand > 1 || !x.session) return;

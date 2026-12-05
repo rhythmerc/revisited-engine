@@ -40,6 +40,9 @@ const char* const kOptionalExtensions[] = {
 #ifdef XR_FB_haptic_pcm
     XR_FB_HAPTIC_PCM_EXTENSION_NAME,
 #endif
+#ifdef XR_EXT_haptic_parametric
+    XR_EXT_HAPTIC_PARAMETRIC_EXTENSION_NAME,
+#endif
 };
 
 float clampf(float v, float lo, float hi) { return std::isfinite(v) ? std::clamp(v, lo, hi) : lo; }
@@ -373,6 +376,9 @@ bool Session::Impl::load_functions() {
 #ifdef XR_FB_haptic_pcm
     opt("xrGetDeviceSampleRateFB", xrGetDeviceSampleRateFB);
 #endif
+#ifdef XR_EXT_haptic_parametric
+    opt("xrHapticParametricGetPropertiesEXT", xrHapticParametricGetPropertiesEXT);
+#endif
     return ok;
 }
 
@@ -610,6 +616,9 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
 #ifdef XR_FB_haptic_pcm
         x.haptic_pcm = x.haptic_pcm || e == XR_FB_HAPTIC_PCM_EXTENSION_NAME;
 #endif
+#ifdef XR_EXT_haptic_parametric
+        x.haptic_parametric = x.haptic_parametric || e == XR_EXT_HAPTIC_PARAMETRIC_EXTENSION_NAME;
+#endif
     }
     x.foveation = foveation_exts == 4 && x.xrCreateFoveationProfileFB && x.xrDestroyFoveationProfileFB && x.xrUpdateSwapchainFB &&
                   SDL_GetBooleanProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN, false);
@@ -617,9 +626,16 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
     auto sp = xr_init<XrSystemProperties>(XR_TYPE_SYSTEM_PROPERTIES);
     auto warp = xr_init<XrSystemSpaceWarpPropertiesFB>(XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB);
     if (x.space_warp) sp.next = &warp;
+#ifdef XR_EXT_haptic_parametric
+    auto parametric = xr_init<XrSystemHapticParametricPropertiesEXT>(XR_TYPE_SYSTEM_HAPTIC_PARAMETRIC_PROPERTIES_EXT);
+    if (x.haptic_parametric) parametric.next = sp.next, sp.next = &parametric;
+#endif
     if (XR_SUCCEEDED(x.xrGetSystemProperties(x.instance, x.system, &sp)))
         LOG_INFO("VR: %s (vendor %u), %ux%u max swapchain", sp.systemName, sp.vendorId,
                  sp.graphicsProperties.maxSwapchainImageWidth, sp.graphicsProperties.maxSwapchainImageHeight);
+#ifdef XR_EXT_haptic_parametric
+    x.haptic_parametric = x.haptic_parametric && x.xrHapticParametricGetPropertiesEXT && parametric.supportsParametricHaptics;
+#endif
     x.warp_w = int(warp.recommendedMotionVectorImageRectWidth), x.warp_h = int(warp.recommendedMotionVectorImageRectHeight);
     x.space_warp = x.space_warp && x.warp_w > 0 && x.warp_h > 0;
     LOG_INFO("VR: foveation %s; space warp %s", x.foveation ? (x.foveated ? "on" : "available") : "unavailable",

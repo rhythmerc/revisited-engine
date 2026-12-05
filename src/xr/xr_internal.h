@@ -114,6 +114,11 @@ struct Session::Impl {
 #ifdef XR_FB_haptic_pcm
     PFN_xrGetDeviceSampleRateFB xrGetDeviceSampleRateFB = nullptr;
 #endif
+    // XR_EXT_haptic_parametric (optional): amplitude and frequency over time, and clicks (Session::haptic_parametric)
+    bool haptic_parametric = false;
+#ifdef XR_EXT_haptic_parametric
+    PFN_xrHapticParametricGetPropertiesEXT xrHapticParametricGetPropertiesEXT = nullptr;
+#endif
     // XR_VALVE_frame_controller_interaction (optional): Steam Frame controllers' own bindings
     bool frame_controllers = false;
 
