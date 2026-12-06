@@ -219,11 +219,8 @@ public:
     // controller plays (0: no waveforms here; vibrate only). haptic_waveform queues `count` samples (-1..1) after what
     // is still playing, or with `replace` in its place, and returns how many were taken: fewer when the queue is full
     // (the rest to be given again later), 0 when none can be.
-    // `output`, here and below: 0 the controllers' vibration action, 1 a second action bound to the same outputs (to
-    // learn whether the runtime plays two events at once there: haptic_layer says whether it took the binding).
     float haptic_rate(int hand);
-    int haptic_waveform(int hand, const float* samples, int count, bool replace = false, int output = 0);
-    bool haptic_layer() const;
+    int haptic_waveform(int hand, const float* samples, int count, bool replace = false);
     // A steady vibration: `amplitude` 0..1 at `hz` (0: the controller's own choice) for `seconds` (any runtime).
     void vibrate(int hand, float amplitude, float hz, float seconds);
     // Parametric vibration, when the runtime takes it (XR_EXT_haptic_parametric): an amplitude and a frequency over
@@ -249,8 +246,8 @@ public:
     HapticParametric haptic_parametric_properties(int hand);
     bool haptic_parametric(int hand, const HapticPoint* amplitude, int amplitude_count, const HapticPoint* frequency,
                            int frequency_count, const HapticClick* clicks, int click_count, HapticFrame frame,
-                           float min_hz = 0, float max_hz = 0, int output = 0);
-    void stop_vibration(int hand, int output = 0);
+                           float min_hz = 0, float max_hz = 0);
+    void stop_vibration(int hand);
     // Where the pointer hits the screen this frame, (u, v) in 0..1 from the top left.
     bool pointer(float& u, float& v, bool& pressed) const;
     // A controller's aim this frame (`hand` 0 left, 1 right), in the seated space: the way it points is its -z. False
