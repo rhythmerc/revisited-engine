@@ -134,6 +134,19 @@ which on a Quest is Meta Quest Super Resolution). The compositor does the work, 
 frames, up to `most_eye_width()` x `most_eye_height()`: for a game that draws at sizes that change,
 or enlarges what it draws. A change waits for the GPU and makes the swapchain again.
 
+**Eye array area.** `Session::set_eye_array_area(w, h)`, each frame, shows only the array's top left w x h as the whole eye: for a
+resolution that follows the load from frame to frame, which makes nothing again. The game draws that part with
+`SDL_UseGPURenderPassArea` before its passes (`cmake/patches/sdl-main-gpu-render-area.patch`: the render pass's area, its default
+viewport and scissor; nothing outside it is loaded, cleared, resolved or stored). Not with foveation, whose density maps are the whole
+image's. While an area is set, `end_frame` also asks the runtime what size it would have (`XR_META_recommended_layer_resolution`) and
+leaves the answer: a Quest 3 gives GPU level 5 (599 MHz; 4 is 545) only to apps whose resolution follows the load, or that trade a CPU
+level for it (the manifest's `com.oculus.trade_cpu_for_gpu_amount`), and level 6 (640) with both.
+
+**GPU load.** `Session::gpu_load()` gives what the runtime last measured (`XR_META_performance_metrics`, the Quest): the app's and the
+compositor's GPU time a frame and the share of the time the GPU is busy; below 0 where it is unknown. It is new about once a
+second: for a log, or a check. A frame's own time comes from `SDL_TimeGPUCommandBuffer` and `SDL_GetGPUCommandBufferTime`
+(`cmake/patches/sdl-main-gpu-timing.patch`), a frame or two after it was submitted.
+
 **Colour.** GT3's colours are display-referred (8-bit sRGB values blended in that
 space, as the PS2 does). The headset composites sRGB swapchains in linear light,
 so the present pass writes each canvas pixel sRGB-decoded and the image's sRGB

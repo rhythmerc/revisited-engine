@@ -102,6 +102,17 @@ struct Session::Impl {
     int foveation_level = 0; // the level its profile has
     // XR_FB_space_warp (optional): motion vectors and depth with the eyes (Session::space_warp_targets)
     bool space_warp = false;
+#ifdef XR_META_recommended_layer_resolution
+    // XR_META_recommended_layer_resolution (optional): asked while an app's resolution follows the load (end_frame)
+    PFN_xrGetRecommendedLayerResolutionMETA xrGetRecommendedLayerResolutionMETA = nullptr;
+    bool recommended_told = false;
+#endif
+    // XR_META_performance_metrics (optional): Session::gpu_load's counters, null paths those the runtime has not
+    PFN_xrEnumeratePerformanceMetricsCounterPathsMETA xrEnumeratePerformanceMetricsCounterPathsMETA = nullptr;
+    PFN_xrSetPerformanceMetricsStateMETA xrSetPerformanceMetricsStateMETA = nullptr;
+    PFN_xrQueryPerformanceMetricsCounterMETA xrQueryPerformanceMetricsCounterMETA = nullptr;
+    bool metrics = false, metrics_on = false;
+    XrPath metric_paths[3] = {};
     bool layer_settings = false; // XR_FB_composition_layer_settings (optional): Settings::sharpening
     int warp_w = 0, warp_h = 0; // the runtime's recommended size
     SDL_GPUTextureFormat warp_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;

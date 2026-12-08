@@ -38,6 +38,10 @@ const char* const kOptionalExtensions[] = {
     kFoveationVulkan,
     XR_FB_SPACE_WARP_EXTENSION_NAME,
     XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME,
+    XR_META_PERFORMANCE_METRICS_EXTENSION_NAME,
+#ifdef XR_META_recommended_layer_resolution
+    XR_META_RECOMMENDED_LAYER_RESOLUTION_EXTENSION_NAME,
+#endif
 #ifdef XR_FB_haptic_pcm
     XR_FB_HAPTIC_PCM_EXTENSION_NAME,
 #endif
@@ -373,6 +377,12 @@ bool Session::Impl::load_functions() {
     opt("xrRequestDisplayRefreshRateFB", xrRequestDisplayRefreshRateFB);
     opt("xrGetDisplayRefreshRateFB", xrGetDisplayRefreshRateFB);
     opt("xrPerfSettingsSetPerformanceLevelEXT", xrPerfSettingsSetPerformanceLevelEXT);
+#ifdef XR_META_recommended_layer_resolution
+    opt("xrGetRecommendedLayerResolutionMETA", xrGetRecommendedLayerResolutionMETA);
+#endif
+    opt("xrEnumeratePerformanceMetricsCounterPathsMETA", xrEnumeratePerformanceMetricsCounterPathsMETA);
+    opt("xrSetPerformanceMetricsStateMETA", xrSetPerformanceMetricsStateMETA);
+    opt("xrQueryPerformanceMetricsCounterMETA", xrQueryPerformanceMetricsCounterMETA);
     opt("xrCreateFoveationProfileFB", xrCreateFoveationProfileFB);
     opt("xrDestroyFoveationProfileFB", xrDestroyFoveationProfileFB);
     opt("xrUpdateSwapchainFB", xrUpdateSwapchainFB);
@@ -616,6 +626,7 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
         foveation_exts += e == XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME || e == XR_FB_FOVEATION_EXTENSION_NAME ||
                           e == XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME || e == kFoveationVulkan;
         x.space_warp = x.space_warp || e == XR_FB_SPACE_WARP_EXTENSION_NAME;
+        x.metrics = x.metrics || e == XR_META_PERFORMANCE_METRICS_EXTENSION_NAME;
         x.layer_settings = x.layer_settings || e == XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME;
 #ifdef XR_FB_haptic_pcm
         x.haptic_pcm = x.haptic_pcm || e == XR_FB_HAPTIC_PCM_EXTENSION_NAME;
@@ -772,6 +783,47 @@ bool Session::use_foveation(SDL_GPUCommandBuffer* cmd) {
     return true;
 }
 
+Session::GpuLoad Session::gpu_load() {
+    Impl& x = *impl_;
+    GpuLoad load;
+    if (!x.metrics || !x.session) return load;
+    if (!x.metrics_on) {
+        x.metrics = false; // (until it is on)
+        if (!x.xrEnumeratePerformanceMetricsCounterPathsMETA || !x.xrSetPerformanceMetricsStateMETA || !x.xrQueryPerformanceMetricsCounterMETA)
+            return load;
+        u32 n = 0;
+        x.xrEnumeratePerformanceMetricsCounterPathsMETA(x.instance, 0, &n, nullptr);
+        std::vector<XrPath> paths(n);
+        if (!n || !x.check(x.xrEnumeratePerformanceMetricsCounterPathsMETA(x.instance, n, &n, paths.data()), "xrEnumeratePerformanceMetricsCounterPathsMETA"))
+            return load;
+        paths.resize(n);
+        const char* const names[3] = {"/perfmetrics_meta/app/gpu_frametime", "/perfmetrics_meta/compositor/gpu_frametime",
+                                      "/perfmetrics_meta/device/gpu_utilization"};
+        for (int i = 0; i < 3; ++i) {
+            XrPath p = XR_NULL_PATH;
+            if (XR_FAILED(x.xrStringToPath(x.instance, names[i], &p)) || std::find(paths.begin(), paths.end(), p) == paths.end()) p = XR_NULL_PATH;
+            x.metric_paths[i] = p;
+        }
+        auto on = xr_init<XrPerformanceMetricsStateMETA>(XR_TYPE_PERFORMANCE_METRICS_STATE_META);
+        on.enabled = XR_TRUE;
+        if (!x.check(x.xrSetPerformanceMetricsStateMETA(x.session, &on), "xrSetPerformanceMetricsStateMETA")) return load;
+        x.metrics = x.metrics_on = true;
+        LOG_INFO("VR: the GPU's load from the runtime: app %s, compositor %s, share %s", x.metric_paths[0] ? "yes" : "no",
+                 x.metric_paths[1] ? "yes" : "no", x.metric_paths[2] ? "yes" : "no");
+    }
+    double* const out[3] = {&load.app_ms, &load.compositor_ms, &load.busy};
+    for (int i = 0; i < 3; ++i) {
+        if (!x.metric_paths[i]) continue;
+        auto c = xr_init<XrPerformanceMetricsCounterMETA>(XR_TYPE_PERFORMANCE_METRICS_COUNTER_META);
+        if (XR_FAILED(x.xrQueryPerformanceMetricsCounterMETA(x.session, x.metric_paths[i], &c))) continue;
+        double v = -1;
+        if (c.counterFlags & XR_PERFORMANCE_METRICS_COUNTER_FLOAT_VALUE_VALID_BIT_META) v = double(c.floatValue);
+        else if (c.counterFlags & XR_PERFORMANCE_METRICS_COUNTER_UINT_VALUE_VALID_BIT_META) v = double(c.uintValue);
+        if (v >= 0) *out[i] = c.counterUnit == XR_PERFORMANCE_METRICS_COUNTER_UNIT_PERCENTAGE_META ? v / 100 : v;
+    }
+    return load;
+}
+
 bool Session::can_sharpen() const { return impl_->layer_settings; }
 
 bool Session::space_warp() const { return impl_->space_warp && settings_.space_warp; }
@@ -830,6 +882,8 @@ void Session::set_eye_array_size(int width, int height) {
     SDL_WaitForGPUIdle(x.device);
     x.release_chain(c);
 }
+
+void Session::set_eye_array_area(int width, int height) { eye_area_w_ = std::max(width, 0), eye_area_h_ = std::max(height, 0); }
 
 SDL_GPUTexture* Session::eye_array() {
     Impl& x = *impl_;
@@ -1103,6 +1157,8 @@ void Session::end_frame() {
                     const Chain& c = array ? x.eye_array : x.eyes[i];
                     pv[i].subImage.swapchain = c.handle;
                     pv[i].subImage.imageRect = {{0, 0}, {c.w, c.h}};
+                    if (array && eye_area_w_ > 0 && eye_area_h_ > 0)
+                        pv[i].subImage.imageRect.extent = {std::min(eye_area_w_, c.w), std::min(eye_area_h_, c.h)};
                     pv[i].subImage.imageArrayIndex = array ? u32(i) : 0;
                     if (warp) {
                         XrCompositionLayerSpaceWarpInfoFB& w = warp_info[i];
@@ -1143,6 +1199,24 @@ void Session::end_frame() {
             SDL_SubmitGPUCommandBuffer(cmd);
         }
     }
+
+#ifdef XR_META_recommended_layer_resolution
+    // An app whose resolution follows the load: asking what size the runtime would have tells it so, which a Quest 3 wants
+    // to know before it gives the GPU its highest levels. (The answer is not used: the app has its own measure.)
+    if (stereo && layer_count > 0 && eye_area_w_ > 0 && x.xrGetRecommendedLayerResolutionMETA) {
+        auto ri = xr_init<XrRecommendedLayerResolutionGetInfoMETA>(XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_GET_INFO_META);
+        ri.layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+        ri.predictedDisplayTime = x.frame.predictedDisplayTime;
+        auto rr = xr_init<XrRecommendedLayerResolutionMETA>(XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_META);
+        const XrResult asked = x.xrGetRecommendedLayerResolutionMETA(x.session, &ri, &rr);
+        if (!x.recommended_told) {
+            x.recommended_told = true;
+            LOG_INFO("VR: the runtime told that the resolution follows the load (%d; it would have %dx%d)", int(asked),
+                     rr.isValid ? rr.recommendedImageDimensions.width : 0, rr.isValid ? rr.recommendedImageDimensions.height : 0);
+        }
+        if (XR_FAILED(asked)) x.xrGetRecommendedLayerResolutionMETA = nullptr;
+    }
+#endif
 
     auto ei = xr_init<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
     ei.displayTime = x.frame.predictedDisplayTime;

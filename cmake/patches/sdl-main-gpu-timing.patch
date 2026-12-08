@@ -1,0 +1,363 @@
+SDL main (the VR builds' SDL), after sdl-main-gpu-render-area.patch: a command buffer's time on the GPU.
+SDL_TimeGPUCommandBuffer has a command buffer write a timestamp as it begins and one as it ends;
+SDL_GetGPUCommandBufferTime gives them, with the caller's number, once the GPU is done, and never waits (dynamic
+resolution in a headset goes by each frame's own time). Vulkan only; SDL_GPU_TIMING is defined where they are.
+Applied by cmake/Dependencies.cmake after sdl-main-gpu-render-area.patch.
+
+diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
+index 1f37c96d1..da5257c4e 100644
+--- a/include/SDL3/SDL_gpu.h
++++ b/include/SDL3/SDL_gpu.h
+@@ -3707,6 +3707,40 @@ extern SDL_DECLSPEC SDL_GPURenderPass * SDLCALL SDL_BeginGPURenderPassWithViews(
+  */
+ extern SDL_DECLSPEC bool SDLCALL SDL_UseGPURenderPassArea(SDL_GPUCommandBuffer *command_buffer, Uint32 width, Uint32 height);
+ 
++/** Defined where SDL_TimeGPUCommandBuffer is (the timing patch). */
++#define SDL_GPU_TIMING 1
++
++/**
++ * Times a command buffer on the GPU: when it begins it and when it is done
++ * with all of it, other programs' work in between (a compositor's) included.
++ *
++ * Call it right after acquiring the command buffer, before any pass. The
++ * times come from SDL_GetGPUCommandBufferTime once the GPU is done and a
++ * later command buffer has been submitted.
++ *
++ * \param command_buffer a command buffer.
++ * \param tag a number of the caller's, given back with the times.
++ * \returns true on success, false when the driver cannot or too many are
++ *          under way (call SDL_GetError() for more information).
++ *
++ * \since This function is available in the timing patch.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_TimeGPUCommandBuffer(SDL_GPUCommandBuffer *command_buffer, Uint64 tag);
++
++/**
++ * Takes the times of the earliest timed command buffer not taken yet. Never
++ * waits. (The last 16 are kept.)
++ *
++ * \param device a GPU context.
++ * \param tag the number given to SDL_TimeGPUCommandBuffer.
++ * \param begin_ns when the GPU began it, nanoseconds on the GPU's own clock.
++ * \param end_ns when it was done.
++ * \returns true with a command buffer's times, false when there are none.
++ *
++ * \since This function is available in the timing patch.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_GetGPUCommandBufferTime(SDL_GPUDevice *device, Uint64 *tag, Uint64 *begin_ns, Uint64 *end_ns);
++
+ /**
+  * Binds a graphics pipeline on a render pass to be used in rendering.
+  *
+diff --git a/src/dynapi/SDL_dynapi_overrides.h b/src/dynapi/SDL_dynapi_overrides.h
+index cdb477071..9eb051658 100644
+--- a/src/dynapi/SDL_dynapi_overrides.h
++++ b/src/dynapi/SDL_dynapi_overrides.h
+@@ -48,6 +48,8 @@
+ #define SDL_BeginGPURenderPassWithViews SDL_BeginGPURenderPassWithViews_REAL
+ #define SDL_UseGPUXRFragmentDensityMap SDL_UseGPUXRFragmentDensityMap_REAL
+ #define SDL_UseGPURenderPassArea SDL_UseGPURenderPassArea_REAL
++#define SDL_TimeGPUCommandBuffer SDL_TimeGPUCommandBuffer_REAL
++#define SDL_GetGPUCommandBufferTime SDL_GetGPUCommandBufferTime_REAL
+ #define SDL_BindAudioStream SDL_BindAudioStream_REAL
+ #define SDL_BindAudioStreams SDL_BindAudioStreams_REAL
+ #define SDL_BindGPUComputePipeline SDL_BindGPUComputePipeline_REAL
+diff --git a/src/dynapi/SDL_dynapi_procs.h b/src/dynapi/SDL_dynapi_procs.h
+index 144f96b69..27cbda0ac 100644
+--- a/src/dynapi/SDL_dynapi_procs.h
++++ b/src/dynapi/SDL_dynapi_procs.h
+@@ -1358,3 +1358,5 @@ SDL_DYNAPI_PROC(bool,SDL_GetRenderHDRHeadroom,(SDL_Renderer *a,float *b),(a,b),r
+ SDL_DYNAPI_PROC(SDL_GPURenderPass*,SDL_BeginGPURenderPassWithViews,(SDL_GPUCommandBuffer *a, const SDL_GPUColorTargetInfo *b, Uint32 c, const SDL_GPUDepthStencilTargetInfo *d, Uint32 e),(a,b,c,d,e),return)
+ SDL_DYNAPI_PROC(bool,SDL_UseGPUXRFragmentDensityMap,(SDL_GPUCommandBuffer *a, SDL_GPUTexture *b),(a,b),return)
+ SDL_DYNAPI_PROC(bool,SDL_UseGPURenderPassArea,(SDL_GPUCommandBuffer *a, Uint32 b, Uint32 c),(a,b,c),return)
++SDL_DYNAPI_PROC(bool,SDL_TimeGPUCommandBuffer,(SDL_GPUCommandBuffer *a, Uint64 b),(a,b),return)
++SDL_DYNAPI_PROC(bool,SDL_GetGPUCommandBufferTime,(SDL_GPUDevice *a, Uint64 *b, Uint64 *c, Uint64 *d),(a,b,c,d),return)
+diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+index 2b13249ea..6f5d52993 100644
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -3754,6 +3754,38 @@ bool SDL_UseGPURenderPassArea(
+     return true;
+ }
+ 
++bool SDL_TimeGPUCommandBuffer(
++    SDL_GPUCommandBuffer *command_buffer,
++    Uint64 tag)
++{
++    CHECK_PARAM(command_buffer == NULL) {
++        SDL_InvalidParamError("command_buffer");
++        return false;
++    }
++    if (COMMAND_BUFFER_DEVICE->TimeCommandBuffer == NULL) {
++        SDL_SetError("This GPU device has no timing");
++        return false;
++    }
++    return COMMAND_BUFFER_DEVICE->TimeCommandBuffer(command_buffer, tag);
++}
++
++bool SDL_GetGPUCommandBufferTime(
++    SDL_GPUDevice *device,
++    Uint64 *tag,
++    Uint64 *begin_ns,
++    Uint64 *end_ns)
++{
++    CHECK_DEVICE_MAGIC(device, false);
++    CHECK_PARAM(tag == NULL || begin_ns == NULL || end_ns == NULL) {
++        SDL_InvalidParamError("tag, begin_ns or end_ns");
++        return false;
++    }
++    if (device->GetCommandBufferTime == NULL) {
++        return false;
++    }
++    return device->GetCommandBufferTime(device->driverData, tag, begin_ns, end_ns);
++}
++
+ bool SDL_UseGPUXRFragmentDensityMap(
+     SDL_GPUCommandBuffer *command_buffer,
+     SDL_GPUTexture *xr_image)
+diff --git a/src/gpu/SDL_sysgpu.h b/src/gpu/SDL_sysgpu.h
+index 16c9b71e0..c70a5710c 100644
+--- a/src/gpu/SDL_sysgpu.h
++++ b/src/gpu/SDL_sysgpu.h
+@@ -791,6 +791,16 @@ struct SDL_GPUDevice
+         Uint32 numColorTargets,
+         const SDL_GPUDepthStencilTargetInfo *depthStencilTargetInfo);
+ 
++    // A command buffer's GPU times (SDL_TimeGPUCommandBuffer, SDL_GetGPUCommandBufferTime); NULL for drivers without them.
++    bool (*TimeCommandBuffer)(
++        SDL_GPUCommandBuffer *commandBuffer,
++        Uint64 tag);
++    bool (*GetCommandBufferTime)(
++        SDL_GPURenderer *driverData,
++        Uint64 *tag,
++        Uint64 *beginNs,
++        Uint64 *endNs);
++
+     // The next render pass's area (SDL_UseGPURenderPassArea); NULL for drivers without it.
+     void (*UseRenderPassArea)(
+         SDL_GPUCommandBuffer *commandBuffer,
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index c22c80505..3d6819a30 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -1022,6 +1022,9 @@ typedef struct VulkanCommandBuffer
+     // The area of the next render pass begun (SDL_UseGPURenderPassArea), or 0: its targets' size
+     Uint32 nextAreaWidth;
+     Uint32 nextAreaHeight;
++    // The pair of timestamps it writes (SDL_TimeGPUCommandBuffer), or -1, and the caller's number for it
++    Sint32 timingSlot;
++    Uint64 timingTag;
+ 
+     // Dynamic state
+ 
+@@ -1168,6 +1171,15 @@ typedef struct VulkanFeatures
+ 
+ // Context
+ 
++#define MAX_TIMED_COMMAND_BUFFERS 16
++
++typedef struct VulkanTiming
++{
++    Uint64 tag;
++    Uint64 beginNs;
++    Uint64 endNs;
++} VulkanTiming;
++
+ struct VulkanRenderer
+ {
+     VkInstance instance;
+@@ -1294,6 +1306,15 @@ struct VulkanRenderer
+ #define VULKAN_DEVICE_FUNCTION(func) \
+     PFN_##func func;
+ #include "SDL_gpu_vulkan_vkfuncs.h"
++
++    // Timed command buffers (SDL_TimeGPUCommandBuffer), under submitLock: two timestamps a slot, and the last times read
++    VkQueryPool timingPool;
++    bool timingRefused;
++    Uint64 timingMask;
++    bool timingSlotUsed[MAX_TIMED_COMMAND_BUFFERS];
++    VulkanTiming timings[MAX_TIMED_COMMAND_BUFFERS];
++    Uint64 timingsMade;
++    Uint64 timingsTaken;
+ };
+ 
+ // Forward declarations
+@@ -5176,6 +5197,10 @@ static void VULKAN_DestroyDevice(
+     SDL_DestroyMutex(renderer->descriptorSetLayoutFetchLock);
+     SDL_DestroyMutex(renderer->windowLock);
+ 
++    if (renderer->timingPool != VK_NULL_HANDLE) {
++        renderer->vkDestroyQueryPool(renderer->logicalDevice, renderer->timingPool, NULL);
++    }
++
+     renderer->vkDestroyDevice(renderer->logicalDevice, NULL);
+     renderer->vkDestroyInstance(renderer->instance, NULL);
+ 
+@@ -8481,6 +8506,81 @@ static void VULKAN_PushFragmentUniformData(
+         length);
+ }
+ 
++static bool VULKAN_TimeCommandBuffer(
++    SDL_GPUCommandBuffer *commandBuffer,
++    Uint64 tag)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
++    Sint32 slot = -1;
++
++    if (vulkanCommandBuffer->timingSlot >= 0) {
++        SDL_SetError("The command buffer is timed already");
++        return false;
++    }
++
++    SDL_LockMutex(renderer->submitLock);
++    if (renderer->timingPool == VK_NULL_HANDLE && !renderer->timingRefused) {
++        VkQueryPoolCreateInfo poolInfo;
++        VkQueueFamilyProperties families[16];
++        Uint32 familyCount = SDL_arraysize(families);
++        SDL_zero(poolInfo);
++        SDL_zeroa(families);
++        renderer->vkGetPhysicalDeviceQueueFamilyProperties(renderer->physicalDevice, &familyCount, families);
++        const Uint32 bits = renderer->queueFamilyIndex < familyCount ? families[renderer->queueFamilyIndex].timestampValidBits : 0;
++        renderer->timingMask = bits >= 64 ? ~(Uint64)0 : (((Uint64)1 << bits) - 1);
++        poolInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
++        poolInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
++        poolInfo.queryCount = 2 * MAX_TIMED_COMMAND_BUFFERS;
++        if (bits == 0 || renderer->vkCreateQueryPool(renderer->logicalDevice, &poolInfo, NULL, &renderer->timingPool) != VK_SUCCESS) {
++            renderer->timingPool = VK_NULL_HANDLE;
++            renderer->timingRefused = true;
++        }
++    }
++    for (Sint32 i = 0; renderer->timingPool != VK_NULL_HANDLE && i < MAX_TIMED_COMMAND_BUFFERS; i += 1) {
++        if (!renderer->timingSlotUsed[i]) {
++            renderer->timingSlotUsed[i] = true;
++            slot = i;
++            break;
++        }
++    }
++    SDL_UnlockMutex(renderer->submitLock);
++
++    if (slot < 0) {
++        SDL_SetError("%s", renderer->timingRefused ? "The GPU's queue has no timestamps" : "Too many timed command buffers");
++        return false;
++    }
++    vulkanCommandBuffer->timingSlot = slot;
++    vulkanCommandBuffer->timingTag = tag;
++    renderer->vkCmdResetQueryPool(vulkanCommandBuffer->commandBuffer, renderer->timingPool, 2 * (Uint32)slot, 2);
++    renderer->vkCmdWriteTimestamp(vulkanCommandBuffer->commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, renderer->timingPool, 2 * (Uint32)slot);
++    return true;
++}
++
++static bool VULKAN_GetCommandBufferTime(
++    SDL_GPURenderer *driverData,
++    Uint64 *tag,
++    Uint64 *beginNs,
++    Uint64 *endNs)
++{
++    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
++    bool found = false;
++    SDL_LockMutex(renderer->submitLock);
++    if (renderer->timingsTaken < renderer->timingsMade) {
++        if (renderer->timingsMade - renderer->timingsTaken > MAX_TIMED_COMMAND_BUFFERS) {
++            renderer->timingsTaken = renderer->timingsMade - MAX_TIMED_COMMAND_BUFFERS;
++        }
++        const VulkanTiming *timing = &renderer->timings[renderer->timingsTaken % MAX_TIMED_COMMAND_BUFFERS];
++        *tag = timing->tag;
++        *beginNs = timing->beginNs;
++        *endNs = timing->endNs;
++        renderer->timingsTaken += 1;
++        found = true;
++    }
++    SDL_UnlockMutex(renderer->submitLock);
++    return found;
++}
++
+ static void VULKAN_UseRenderPassArea(
+     SDL_GPUCommandBuffer *commandBuffer,
+     Uint32 width,
+@@ -9993,6 +10093,7 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
+     commandBuffer->nextDensityMap = NULL;
+     commandBuffer->nextAreaWidth = 0;
+     commandBuffer->nextAreaHeight = 0;
++    commandBuffer->timingSlot = -1;
+ 
+     for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
+         commandBuffer->vertexUniformBuffers[i] = NULL;
+@@ -10881,6 +10982,30 @@ static void VULKAN_INTERNAL_CleanCommandBuffer(
+     VulkanCommandBuffer *commandBuffer,
+     bool cancel)
+ {
++    // Its times (SDL_TimeGPUCommandBuffer): the GPU is done with it. (submitLock is held.)
++    if (commandBuffer->timingSlot >= 0) {
++        Uint64 ticks[2] = { 0, 0 };
++        if (!cancel &&
++            renderer->vkGetQueryPoolResults(
++                renderer->logicalDevice,
++                renderer->timingPool,
++                2 * (Uint32)commandBuffer->timingSlot,
++                2,
++                sizeof(ticks),
++                ticks,
++                sizeof(ticks[0]),
++                VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
++            const double period = renderer->physicalDeviceProperties.properties.limits.timestampPeriod;
++            VulkanTiming *timing = &renderer->timings[renderer->timingsMade % MAX_TIMED_COMMAND_BUFFERS];
++            timing->tag = commandBuffer->timingTag;
++            timing->beginNs = (Uint64)((double)(ticks[0] & renderer->timingMask) * period);
++            timing->endNs = (Uint64)((double)(ticks[1] & renderer->timingMask) * period);
++            renderer->timingsMade += 1;
++        }
++        renderer->timingSlotUsed[commandBuffer->timingSlot] = false;
++        commandBuffer->timingSlot = -1;
++    }
++
+     if (commandBuffer->autoReleaseFence) {
+         VULKAN_ReleaseFence(
+             (SDL_GPURenderer *)renderer,
+@@ -11146,6 +11271,14 @@ static bool VULKAN_Submit(
+         }
+     }
+ 
++    if (vulkanCommandBuffer->timingSlot >= 0) {
++        renderer->vkCmdWriteTimestamp(
++            vulkanCommandBuffer->commandBuffer,
++            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++            renderer->timingPool,
++            2 * (Uint32)vulkanCommandBuffer->timingSlot + 1);
++    }
++
+     if (!VULKAN_INTERNAL_EndCommandBuffer(renderer, vulkanCommandBuffer)) {
+         SDL_UnlockMutex(renderer->submitLock);
+         return false;
+@@ -13959,6 +14092,8 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+     ASSIGN_DRIVER(VULKAN)
+     result->BeginRenderPassWithViews = VULKAN_BeginRenderPassWithViews;
+     result->UseRenderPassArea = VULKAN_UseRenderPassArea;
++    result->TimeCommandBuffer = VULKAN_TimeCommandBuffer;
++    result->GetCommandBufferTime = VULKAN_GetCommandBufferTime;
+     if (renderer->fragmentDensityMapEnabled) {
+         result->UseXRFragmentDensityMap = VULKAN_UseXRFragmentDensityMap;
+     }
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h b/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
+index a56beff11..b7d989822 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
++++ b/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
+@@ -106,6 +106,8 @@ VULKAN_DEVICE_FUNCTION(vkCmdDrawIndexedIndirect)
+ VULKAN_DEVICE_FUNCTION(vkCmdDrawIndirect)
+ VULKAN_DEVICE_FUNCTION(vkCmdEndRenderPass)
+ VULKAN_DEVICE_FUNCTION(vkCmdPipelineBarrier)
++VULKAN_DEVICE_FUNCTION(vkCmdResetQueryPool)
++VULKAN_DEVICE_FUNCTION(vkCmdWriteTimestamp)
+ VULKAN_DEVICE_FUNCTION(vkCmdResolveImage)
+ VULKAN_DEVICE_FUNCTION(vkCmdSetBlendConstants)
+ VULKAN_DEVICE_FUNCTION(vkCmdSetDepthBias)
+@@ -160,6 +162,9 @@ VULKAN_DEVICE_FUNCTION(vkResetCommandBuffer)
+ VULKAN_DEVICE_FUNCTION(vkResetCommandPool)
+ VULKAN_DEVICE_FUNCTION(vkResetDescriptorPool)
+ VULKAN_DEVICE_FUNCTION(vkResetFences)
++VULKAN_DEVICE_FUNCTION(vkCreateQueryPool)
++VULKAN_DEVICE_FUNCTION(vkDestroyQueryPool)
++VULKAN_DEVICE_FUNCTION(vkGetQueryPoolResults)
+ VULKAN_DEVICE_FUNCTION(vkUnmapMemory)
+ VULKAN_DEVICE_FUNCTION(vkUpdateDescriptorSets)
+ VULKAN_DEVICE_FUNCTION(vkWaitForFences)

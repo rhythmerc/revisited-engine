@@ -1,0 +1,202 @@
+SDL main (the VR builds' SDL), after sdl-main-gpu-xr-foveation.patch: a render pass over part of its targets.
+SDL_UseGPURenderPassArea limits the next pass to its targets' top left width x height: a tiled GPU loads, clears,
+resolves and stores nothing outside it, so a picture's size can change every frame within the same textures (dynamic
+resolution in a headset). Vulkan only; SDL_GPU_RENDER_PASS_AREA is defined where it is.
+Applied by cmake/Dependencies.cmake after sdl-main-gpu-xr-foveation.patch.
+
+diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
+index fc3204279..1f37c96d1 100644
+--- a/include/SDL3/SDL_gpu.h
++++ b/include/SDL3/SDL_gpu.h
+@@ -3683,6 +3683,30 @@ extern SDL_DECLSPEC SDL_GPURenderPass * SDLCALL SDL_BeginGPURenderPassWithViews(
+     const SDL_GPUDepthStencilTargetInfo *depth_stencil_target_info,
+     Uint32 view_count);
+ 
++/** Defined where SDL_UseGPURenderPassArea is (the render pass area patch). */
++#define SDL_GPU_RENDER_PASS_AREA 1
++
++/**
++ * Limits the next render pass begun on a command buffer to the top left
++ * `width` x `height` of its targets.
++ *
++ * Only that area is loaded, cleared, resolved and stored; the rest keeps what
++ * it held (a target that is cycled, or loaded with
++ * SDL_GPU_LOADOP_DONT_CARE, has nothing there to keep). The pass's default
++ * viewport and scissor are the area; nothing may be drawn outside it. With
++ * it a picture's size can change from frame to frame within the same
++ * textures, at no cost for what is left over.
++ *
++ * \param command_buffer a command buffer.
++ * \param width the area's width, at most the targets'; 0: all of it.
++ * \param height the area's height, at most the targets'; 0: all of it.
++ * \returns true on success, false when the driver cannot (call SDL_GetError()
++ *          for more information).
++ *
++ * \since This function is available in the render pass area patch.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_UseGPURenderPassArea(SDL_GPUCommandBuffer *command_buffer, Uint32 width, Uint32 height);
++
+ /**
+  * Binds a graphics pipeline on a render pass to be used in rendering.
+  *
+diff --git a/src/dynapi/SDL_dynapi_overrides.h b/src/dynapi/SDL_dynapi_overrides.h
+index 7c311696f..cdb477071 100644
+--- a/src/dynapi/SDL_dynapi_overrides.h
++++ b/src/dynapi/SDL_dynapi_overrides.h
+@@ -47,6 +47,7 @@
+ #define SDL_BeginGPURenderPass SDL_BeginGPURenderPass_REAL
+ #define SDL_BeginGPURenderPassWithViews SDL_BeginGPURenderPassWithViews_REAL
+ #define SDL_UseGPUXRFragmentDensityMap SDL_UseGPUXRFragmentDensityMap_REAL
++#define SDL_UseGPURenderPassArea SDL_UseGPURenderPassArea_REAL
+ #define SDL_BindAudioStream SDL_BindAudioStream_REAL
+ #define SDL_BindAudioStreams SDL_BindAudioStreams_REAL
+ #define SDL_BindGPUComputePipeline SDL_BindGPUComputePipeline_REAL
+diff --git a/src/dynapi/SDL_dynapi_procs.h b/src/dynapi/SDL_dynapi_procs.h
+index 0167603ea..144f96b69 100644
+--- a/src/dynapi/SDL_dynapi_procs.h
++++ b/src/dynapi/SDL_dynapi_procs.h
+@@ -1357,3 +1357,4 @@ SDL_DYNAPI_PROC(bool,SDL_SetRenderHDRHeadroom,(SDL_Renderer *a,float b),(a,b),re
+ SDL_DYNAPI_PROC(bool,SDL_GetRenderHDRHeadroom,(SDL_Renderer *a,float *b),(a,b),return)
+ SDL_DYNAPI_PROC(SDL_GPURenderPass*,SDL_BeginGPURenderPassWithViews,(SDL_GPUCommandBuffer *a, const SDL_GPUColorTargetInfo *b, Uint32 c, const SDL_GPUDepthStencilTargetInfo *d, Uint32 e),(a,b,c,d,e),return)
+ SDL_DYNAPI_PROC(bool,SDL_UseGPUXRFragmentDensityMap,(SDL_GPUCommandBuffer *a, SDL_GPUTexture *b),(a,b),return)
++SDL_DYNAPI_PROC(bool,SDL_UseGPURenderPassArea,(SDL_GPUCommandBuffer *a, Uint32 b, Uint32 c),(a,b,c),return)
+diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+index ce9c544cb..2b13249ea 100644
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -3737,6 +3737,23 @@ SDL_GPUTextureFormat* SDL_GetGPUXRSwapchainFormats(
+     return device->GetXRSwapchainFormats(device->driverData, session, num_formats);
+ }
+ 
++bool SDL_UseGPURenderPassArea(
++    SDL_GPUCommandBuffer *command_buffer,
++    Uint32 width,
++    Uint32 height)
++{
++    CHECK_PARAM(command_buffer == NULL) {
++        SDL_InvalidParamError("command_buffer");
++        return false;
++    }
++    if (COMMAND_BUFFER_DEVICE->UseRenderPassArea == NULL) {
++        SDL_SetError("This GPU device has no render pass areas");
++        return false;
++    }
++    COMMAND_BUFFER_DEVICE->UseRenderPassArea(command_buffer, width, height);
++    return true;
++}
++
+ bool SDL_UseGPUXRFragmentDensityMap(
+     SDL_GPUCommandBuffer *command_buffer,
+     SDL_GPUTexture *xr_image)
+diff --git a/src/gpu/SDL_sysgpu.h b/src/gpu/SDL_sysgpu.h
+index dd1b7895f..16c9b71e0 100644
+--- a/src/gpu/SDL_sysgpu.h
++++ b/src/gpu/SDL_sysgpu.h
+@@ -791,6 +791,12 @@ struct SDL_GPUDevice
+         Uint32 numColorTargets,
+         const SDL_GPUDepthStencilTargetInfo *depthStencilTargetInfo);
+ 
++    // The next render pass's area (SDL_UseGPURenderPassArea); NULL for drivers without it.
++    void (*UseRenderPassArea)(
++        SDL_GPUCommandBuffer *commandBuffer,
++        Uint32 width,
++        Uint32 height);
++
+     // The next render pass's fragment density map (SDL_UseGPUXRFragmentDensityMap); NULL for drivers without it.
+     bool (*UseXRFragmentDensityMap)(
+         SDL_GPUCommandBuffer *commandBuffer,
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index 97f21243c..c22c80505 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -1019,6 +1019,9 @@ typedef struct VulkanCommandBuffer
+ 
+     // The fragment density map of the next render pass begun (SDL_UseGPUXRFragmentDensityMap), or NULL
+     VulkanTexture *nextDensityMap;
++    // The area of the next render pass begun (SDL_UseGPURenderPassArea), or 0: its targets' size
++    Uint32 nextAreaWidth;
++    Uint32 nextAreaHeight;
+ 
+     // Dynamic state
+ 
+@@ -8244,6 +8247,13 @@ static void VULKAN_BeginRenderPassWithViews(
+     // The fragment density map asked for this pass (SDL_UseGPUXRFragmentDensityMap)
+     VulkanTexture *densityMap = vulkanCommandBuffer->nextDensityMap;
+     vulkanCommandBuffer->nextDensityMap = NULL;
++    // The area asked for this pass (SDL_UseGPURenderPassArea), of the targets' size
++    const Uint32 nextAreaWidth = vulkanCommandBuffer->nextAreaWidth;
++    const Uint32 nextAreaHeight = vulkanCommandBuffer->nextAreaHeight;
++    vulkanCommandBuffer->nextAreaWidth = 0;
++    vulkanCommandBuffer->nextAreaHeight = 0;
++    const Uint32 areaWidth = nextAreaWidth ? SDL_min(nextAreaWidth, framebufferWidth) : framebufferWidth;
++    const Uint32 areaHeight = nextAreaHeight ? SDL_min(nextAreaHeight, framebufferHeight) : framebufferHeight;
+     const VkFormat densityMapFormat = densityMap ? SDLToVK_TextureFormat[densityMap->container->header.info.format] : VK_FORMAT_UNDEFINED;
+ 
+     // Fetch required render objects
+@@ -8309,8 +8319,8 @@ static void VULKAN_BeginRenderPassWithViews(
+     renderPassBeginInfo.framebuffer = framebuffer->framebuffer;
+     renderPassBeginInfo.pClearValues = clearValues;
+     renderPassBeginInfo.clearValueCount = clearCount;
+-    renderPassBeginInfo.renderArea.extent.width = framebufferWidth;
+-    renderPassBeginInfo.renderArea.extent.height = framebufferHeight;
++    renderPassBeginInfo.renderArea.extent.width = areaWidth;
++    renderPassBeginInfo.renderArea.extent.height = areaHeight;
+     renderPassBeginInfo.renderArea.offset.x = 0;
+     renderPassBeginInfo.renderArea.offset.y = 0;
+ 
+@@ -8325,8 +8335,8 @@ static void VULKAN_BeginRenderPassWithViews(
+ 
+     defaultViewport.x = 0;
+     defaultViewport.y = 0;
+-    defaultViewport.w = (float)framebufferWidth;
+-    defaultViewport.h = (float)framebufferHeight;
++    defaultViewport.w = (float)areaWidth;
++    defaultViewport.h = (float)areaHeight;
+     defaultViewport.min_depth = 0;
+     defaultViewport.max_depth = 1;
+ 
+@@ -8336,8 +8346,8 @@ static void VULKAN_BeginRenderPassWithViews(
+ 
+     defaultScissor.x = 0;
+     defaultScissor.y = 0;
+-    defaultScissor.w = (Sint32)framebufferWidth;
+-    defaultScissor.h = (Sint32)framebufferHeight;
++    defaultScissor.w = (Sint32)areaWidth;
++    defaultScissor.h = (Sint32)areaHeight;
+ 
+     VULKAN_INTERNAL_SetCurrentScissor(
+         vulkanCommandBuffer,
+@@ -8471,6 +8481,16 @@ static void VULKAN_PushFragmentUniformData(
+         length);
+ }
+ 
++static void VULKAN_UseRenderPassArea(
++    SDL_GPUCommandBuffer *commandBuffer,
++    Uint32 width,
++    Uint32 height)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    vulkanCommandBuffer->nextAreaWidth = width;
++    vulkanCommandBuffer->nextAreaHeight = height;
++}
++
+ static bool VULKAN_UseXRFragmentDensityMap(
+     SDL_GPUCommandBuffer *commandBuffer,
+     SDL_GPUTexture *xrImage)
+@@ -9971,6 +9991,8 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
+     commandBuffer->resolveAttachmentSubresourceCount = 0;
+     commandBuffer->multiviewAttachmentSubresourceCount = 0;
+     commandBuffer->nextDensityMap = NULL;
++    commandBuffer->nextAreaWidth = 0;
++    commandBuffer->nextAreaHeight = 0;
+ 
+     for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
+         commandBuffer->vertexUniformBuffers[i] = NULL;
+@@ -13936,6 +13958,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+     result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
+     ASSIGN_DRIVER(VULKAN)
+     result->BeginRenderPassWithViews = VULKAN_BeginRenderPassWithViews;
++    result->UseRenderPassArea = VULKAN_UseRenderPassArea;
+     if (renderer->fragmentDensityMapEnabled) {
+         result->UseXRFragmentDensityMap = VULKAN_UseXRFragmentDensityMap;
+     }

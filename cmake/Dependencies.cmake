@@ -43,7 +43,8 @@ if(NOT SDL3_FOUND)
   set(_sdl_patches sdl-vulkan-amd-fullscreen.patch sdl-haptic-infinite.patch)
   if(GT3R_XR)
     set(_sdl_patches sdl-main-vulkan-amd-fullscreen.patch sdl-haptic-infinite.patch sdl-main-gpu-multiview.patch
-                     sdl-main-gpu-xr-foveation.patch)
+                     sdl-main-gpu-xr-foveation.patch sdl-main-gpu-render-area.patch
+                     sdl-main-gpu-timing.patch)
   endif()
   set(GT3R_SDL_PATCH PATCH_COMMAND)
   foreach(_sdl_patch IN LISTS _sdl_patches) # (a command each: PATCHES' own semicolons wouldn't survive here)

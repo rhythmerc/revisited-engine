@@ -176,8 +176,19 @@ public:
     // sizes that change, or enlarges what it draws. Before the frame's first eye_array(). Another size than it has waits for
     // the GPU and makes it again.
     void set_eye_array_size(int width, int height);
+    // The part of eye_array() drawn this frame: its top left `width` x `height` (0: all of it), shown as the whole eye. For an
+    // app whose resolution follows the GPU's load: it changes from frame to frame and makes nothing again (its passes:
+    // SDL_UseGPURenderPassArea). Not with foveation, whose density maps are the whole image's. Before end_frame, each frame.
+    // While it is set the runtime is told that the resolution follows the load (XR_META_recommended_layer_resolution).
+    void set_eye_array_area(int width, int height);
     int most_eye_width() const; // the runtime's largest
     int most_eye_height() const;
+    // What the runtime measured last (XR_META_performance_metrics; below 0: unknown): the app's GPU time a frame and the
+    // compositor's, ms, and the share of the time the GPU is busy, 0..1. Asked for from the first call on.
+    struct GpuLoad {
+        double app_ms = -1, compositor_ms = -1, busy = -1;
+    };
+    GpuLoad gpu_load();
     // Settings::sharpening does something here: the runtime takes it (XR_FB_composition_layer_settings).
     bool can_sharpen() const;
     bool multiview() const; // the device draws multiview passes (DeviceRequest::multiview, granted)
@@ -285,6 +296,7 @@ private:
     bool eyes_valid_ = false;
     bool stereo_ = false;
     int eye_array_w_ = 0, eye_array_h_ = 0; // set_eye_array_size's (0: eye(0)'s)
+    int eye_area_w_ = 0, eye_area_h_ = 0;   // set_eye_array_area's this frame (0: all of it)
     bool hud_panel_ = false; // the last frame showed the canvas as the race's HUD panel (not the screen)
     bool pointer_on_ = false, pointer_pressed_ = false;
     float pointer_u_ = 0, pointer_v_ = 0;
