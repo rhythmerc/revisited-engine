@@ -7,12 +7,14 @@
 #include "base/log.h"
 #include "render/shaders/generated/present_frag.h"
 #include "render/shaders/generated/present_vert.h"
+#include "xr/pointer_quads.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace gt3r::xr {
 
@@ -754,7 +756,9 @@ Session::~Session() {
         if (e.canvas) SDL_DestroyTexture(e.canvas);
     if (canvas_) SDL_DestroyTexture(canvas_);
     for (Chain& c : x.eyes) x.release_chain(c);
+    if (x.pointer_picture) SDL_DestroyTexture(x.pointer_picture);
     x.release_chain(x.quad);
+    x.release_chain(x.pointer);
     x.release_chain(x.eye_array);
     x.release_chain(x.motion);
     x.release_chain(x.warp_depth);
@@ -1055,8 +1059,26 @@ bool Session::begin_frame() {
     return true;
 }
 
+void Session::show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color) {
+    Impl& x = *impl_;
+    if (x.pointer_failed) return;
+    if (!x.pointer.handle) {
+        using P = PointerPicture;
+        const P p = pointer_picture(color);
+        x.pointer_picture = SDL_CreateTexture(x.renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, P::kWidth, P::kHeight);
+        if (!x.pointer_picture || !SDL_UpdateTexture(x.pointer_picture, nullptr, p.rgba.data(), P::kWidth * 4) ||
+            !x.make_chain(x.pointer, P::kWidth, P::kHeight)) {
+            LOG_WARN("VR: no pointer: %s", SDL_GetError());
+            x.pointer_failed = true;
+            return;
+        }
+    }
+    beam_on_ = true, beam_dot_ = dot, beam_from_ = from, beam_to_ = to;
+}
+
 void Session::end_frame() {
     Impl& x = *impl_;
+    const bool beam = std::exchange(beam_on_, false);
     if (!x.frame_open) return;
     x.frame_open = false;
     Uint64 t0 = SDL_GetTicksNS(), t1 = t0, t2 = t0;
@@ -1082,7 +1104,9 @@ void Session::end_frame() {
     auto proj = xr_init<XrCompositionLayerProjection>(XR_TYPE_COMPOSITION_LAYER_PROJECTION);
     auto layer_settings = xr_init<XrCompositionLayerSettingsFB>(XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB);
     auto quad = xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
-    const XrCompositionLayerBaseHeader* layers[2] = {};
+    XrCompositionLayerQuad pointer[2] = {xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD),
+                                         xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD)};
+    const XrCompositionLayerBaseHeader* layers[4] = {};
     u32 layer_count = 0;
 
     if (x.frame.shouldRender) {
@@ -1091,6 +1115,7 @@ void Session::end_frame() {
         jobs.push_back({&x.quad, canvas_});
         if (stereo && !array)
             for (int i = 0; i < 2; ++i) jobs.push_back({&x.eyes[i], eyes_[i].canvas});
+        if (beam && !x.pointer_drawn) jobs.push_back({&x.pointer, x.pointer_picture}); // once: it stays its chain's latest image
         for (auto& [c, tex] : jobs) {
             auto ai = xr_init<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
             if (!x.check(x.xrAcquireSwapchainImage(c->handle, &ai, &c->acquired), "xrAcquireSwapchainImage")) continue;
@@ -1119,7 +1144,7 @@ void Session::end_frame() {
                 SDL_GPUTextureSamplerBinding b{src, x.present_sampler};
                 SDL_BindGPUFragmentSamplers(pass, 0, &b, 1);
                 // The HUD panel (stereo frames) is premultiplied over the eyes; the screen is opaque.
-                const float mode[4] = {c == &x.quad && stereo ? 1.0f : 0.0f, x.srgb ? 0.0f : 1.0f, 0, 0};
+                const float mode[4] = {(c == &x.quad && stereo) || c == &x.pointer ? 1.0f : 0.0f, x.srgb ? 0.0f : 1.0f, 0, 0};
                 SDL_PushGPUFragmentUniformData(cmd, 0, mode, sizeof(mode));
                 SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 SDL_EndGPURenderPass(pass);
@@ -1131,9 +1156,10 @@ void Session::end_frame() {
         bool ok = true;
         for (auto& [c, tex] : jobs) {
             if (!c->held) {
-                ok = false;
+                if (c != &x.pointer) ok = false;
                 continue;
             }
+            if (c == &x.pointer) x.pointer_drawn = cmd != nullptr;
             auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
             x.xrReleaseSwapchainImage(c->handle, &ri);
             c->held = false;
@@ -1192,6 +1218,24 @@ void Session::end_frame() {
                 quad.size = {settings_.screen_width, settings_.screen_width * aspect};
             }
             layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+            // The pointer over both: 8 mm wide with its soft edges, its dot 14 mm.
+            if (beam && x.pointer_drawn) {
+                using P = PointerPicture;
+                const PointerQuad quads[2] = {beam_quad(beam_from_, beam_to_, x.head.pos, 0.008f), dot_quad(beam_to_, x.head.pos, 0.014f)};
+                const XrRect2Di parts[2] = {{{0, 0}, {P::kBeamWidth, P::kHeight}}, {{P::kDotLeft, 0}, {P::kDotSize, P::kDotSize}}};
+                for (int i = 0; i < (beam_dot_ ? 2 : 1); ++i) {
+                    if (!quads[i].shown) continue;
+                    const PointerTurn t = turn_of(quads[i]);
+                    XrCompositionLayerQuad& l = pointer[i];
+                    l.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                    l.space = x.local;
+                    l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                    l.subImage = {x.pointer.handle, parts[i], 0};
+                    l.pose = {{t.x, t.y, t.z, t.w}, {quads[i].middle.x, quads[i].middle.y, quads[i].middle.z}};
+                    l.size = {quads[i].width, quads[i].height};
+                    layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&l);
+                }
+            }
         }
     } else if (x.mirror) { // the headset isn't showing the game: the window still does
         if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(x.device)) {

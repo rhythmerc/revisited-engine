@@ -270,6 +270,10 @@ public:
     void stop_vibration(int hand);
     // Where the pointer hits the screen this frame, (u, v) in 0..1 from the top left.
     bool pointer(float& u, float& v, bool& pressed) const;
+    // This frame shows a pointer's beam from `from` to `to` (the seated space), with `dot` a dot at its end: each a layer of its
+    // own over the eyes and the panel or the screen, so nothing covers it and space warp never bends it. Before
+    // SDL_RenderPresent, each frame it shows. The color is the first call's.
+    void show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color = {1, 1, 1});
     // A controller's aim this frame (`hand` 0 left, 1 right), in the seated space: the way it points is its -z. False
     // while it is not tracked.
     bool aim(int hand, Pose& pose) const;
@@ -305,6 +309,8 @@ private:
     bool trigger_down_ = false;
     bool a_clicks_ = false, a_held_ = false, a_click_ = false; // a_click_: this A press clicks
     bool recenter_pending_ = false;
+    bool beam_on_ = false, beam_dot_ = false; // show_pointer's this frame
+    render::Vec3 beam_from_, beam_to_;
 };
 
 } // namespace gt3r::xr

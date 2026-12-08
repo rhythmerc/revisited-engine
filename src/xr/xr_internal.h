@@ -153,6 +153,9 @@ struct Session::Impl {
     SDL_GPUSampler* mirror_sampler = nullptr;
     SDL_PixelFormat canvas_format = SDL_PIXELFORMAT_ABGR8888; // = GpuContext::kColorFormat
     Chain eyes[2], quad;
+    Chain pointer;                   // Session::show_pointer: its picture (xr/pointer_quads.h), made and drawn on first use
+    SDL_Texture* pointer_picture = nullptr; // until it is drawn
+    bool pointer_drawn = false, pointer_failed = false;
     Chain eye_array; // Session::eye_array: both eyes, made on first use
     int most_w = 0, most_h = 0; // the largest eye image the runtime takes
     bool eye_array_frame = false; // this frame's eye_array image is acquired (held)

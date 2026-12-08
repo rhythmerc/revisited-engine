@@ -105,6 +105,10 @@ pass: `SDL_BeginGPURenderPassWithViews` with 2 views; else a pass per layer) and
 releases the image and submits it as the projection layer (`imageArrayIndex` i), the canvas as the HUD panel over it.
 The window's mirror then shows only the canvas.
 
+An app's pointer (`Session::show_pointer`: a beam, and a dot at its end) is submitted last, as two quad layers over the eyes and
+the panel: nothing covers it, and space warp, which works on the projection layer, does not bend it. Its picture is drawn into
+a swapchain once (`src/xr/pointer_quads.h`).
+
 **Foveation.** With `[vr] foveation` above 0 when the session begins, and the runtime having `XR_FB_foveation`,
 `XR_FB_foveation_configuration`, `XR_FB_foveation_vulkan` and `XR_FB_swapchain_update_state` and the device
 `VK_EXT_fragment_density_map` (the Quest), the eye array is created with a fragment density map per image
