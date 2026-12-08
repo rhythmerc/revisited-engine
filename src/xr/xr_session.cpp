@@ -819,6 +819,9 @@ bool Session::multiview() const {
     return SDL_GetNumberProperty(SDL_GetGPUDeviceProperties(impl_->device), SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER, 1) >= 2;
 }
 
+int Session::most_eye_width() const { return impl_->most_w; }
+int Session::most_eye_height() const { return impl_->most_h; }
+
 void Session::set_eye_array_size(int width, int height) {
     Impl& x = *impl_;
     eye_array_w_ = std::clamp(width, 1, x.most_w), eye_array_h_ = std::clamp(height, 1, x.most_h);

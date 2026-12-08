@@ -172,9 +172,12 @@ public:
     // panel over them (a stereo frame; the window's mirror shows only the canvas).
     SDL_GPUTexture* eye_array();
     SDL_GPUTextureFormat eye_format() const;
-    // eye_array()'s size from its next image on (eye(0)'s at first), within the runtime's largest: for an app that enlarges
-    // what it draws. Before the frame's first eye_array(). Another size than it has waits for the GPU and makes it again.
+    // eye_array()'s size from its next image on (eye(0)'s at first), within the runtime's largest: for an app that draws at
+    // sizes that change, or enlarges what it draws. Before the frame's first eye_array(). Another size than it has waits for
+    // the GPU and makes it again.
     void set_eye_array_size(int width, int height);
+    int most_eye_width() const; // the runtime's largest
+    int most_eye_height() const;
     // Settings::sharpening does something here: the runtime takes it (XR_FB_composition_layer_settings).
     bool can_sharpen() const;
     bool multiview() const; // the device draws multiview passes (DeviceRequest::multiview, granted)

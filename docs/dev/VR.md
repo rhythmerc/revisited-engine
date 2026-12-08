@@ -131,7 +131,8 @@ it is.
 which on a Quest is Meta Quest Super Resolution). The compositor does the work, in its own GPU time.
 
 **Eye array size.** `Session::set_eye_array_size(w, h)` makes the eye array another size than the eyes' (`resolution`), between
-frames: for a game that enlarges what it draws. A change waits for the GPU and makes the swapchain again.
+frames, up to `most_eye_width()` x `most_eye_height()`: for a game that draws at sizes that change,
+or enlarges what it draws. A change waits for the GPU and makes the swapchain again.
 
 **Colour.** GT3's colours are display-referred (8-bit sRGB values blended in that
 space, as the PS2 does). The headset composites sRGB swapchains in linear light,
