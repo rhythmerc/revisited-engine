@@ -126,6 +126,13 @@ the head moves), y up the image as SDL_GPU's clip space has it.
 The runtime then runs the game at half the refresh and makes the frames between; a frame without them is shown as
 it is.
 
+**Sharpening.** With `[vr] sharpening` above 0 and the runtime having `XR_FB_composition_layer_settings`
+(`Session::can_sharpen()`), the eyes' layer asks the compositor to sharpen it (1: normal sharpening, 2: quality sharpening,
+which on a Quest is Meta Quest Super Resolution). The compositor does the work, in its own GPU time.
+
+**Eye array size.** `Session::set_eye_array_size(w, h)` makes the eye array another size than the eyes' (`resolution`), between
+frames: for a game that enlarges what it draws. A change waits for the GPU and makes the swapchain again.
+
 **Colour.** GT3's colours are display-referred (8-bit sRGB values blended in that
 space, as the PS2 does). The headset composites sRGB swapchains in linear light,
 so the present pass writes each canvas pixel sRGB-decoded and the image's sRGB
@@ -322,6 +329,7 @@ the rates the headset offers (`XR_FB_display_refresh_rate`, 90 Hz default).
 | `resolution` | `1.0` | eye size x the recommended size (0.5..1.5); restart |
 | `foveation` | `0` | 1..3: fewer pixels shaded towards the eyes' edges (3 the most), where the headset has it (see Foveation); from 0: restart |
 | `space_warp` | `off` | `on`: half the refresh, the runtime making the frames between from the game's motion and depth (see Space warp) |
+| `sharpening` | `0` | 1, 2: the headset's compositor sharpens the eyes, cheaply or at its best (see Sharpening) |
 
 ## Testing
 

@@ -37,6 +37,7 @@ const char* const kOptionalExtensions[] = {
     XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME,
     kFoveationVulkan,
     XR_FB_SPACE_WARP_EXTENSION_NAME,
+    XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME,
 #ifdef XR_FB_haptic_pcm
     XR_FB_HAPTIC_PCM_EXTENSION_NAME,
 #endif
@@ -122,6 +123,7 @@ Settings Settings::load(const IniDocument& cfg) {
     if (auto v = number(cfg, "resolution")) s.eye_scale = clampf(*v, 0.5f, 1.5f);
     if (auto v = number(cfg, "foveation")) s.foveation = int(clampf(*v, 0, 3));
     s.space_warp = flag(cfg, "space_warp", s.space_warp);
+    if (auto v = number(cfg, "sharpening")) s.sharpening = int(clampf(*v, 0, 2));
     return s;
 }
 
@@ -147,6 +149,7 @@ void Settings::save(IniDocument& cfg) const {
     cfg.set("vr", "resolution", fmt(eye_scale));
     cfg.set("vr", "foveation", std::to_string(foveation));
     cfg.set("vr", "space_warp", space_warp ? "on" : "off");
+    cfg.set("vr", "sharpening", std::to_string(sharpening));
 }
 
 // ---------------------------------------------------------------------------
@@ -613,6 +616,7 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
         foveation_exts += e == XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME || e == XR_FB_FOVEATION_EXTENSION_NAME ||
                           e == XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME || e == kFoveationVulkan;
         x.space_warp = x.space_warp || e == XR_FB_SPACE_WARP_EXTENSION_NAME;
+        x.layer_settings = x.layer_settings || e == XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME;
 #ifdef XR_FB_haptic_pcm
         x.haptic_pcm = x.haptic_pcm || e == XR_FB_HAPTIC_PCM_EXTENSION_NAME;
 #endif
@@ -685,6 +689,7 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
                  "xrEnumerateViewConfigurationViews") ||
         nv != 2)
         return nullptr;
+    x.most_w = int(vcv[0].maxImageRectWidth), x.most_h = int(vcv[0].maxImageRectHeight);
     for (int i = 0; i < 2; ++i) {
         int w = int(std::lround(float(vcv[i].recommendedImageRectWidth) * settings.eye_scale));
         int h = int(std::lround(float(vcv[i].recommendedImageRectHeight) * settings.eye_scale));
@@ -767,6 +772,8 @@ bool Session::use_foveation(SDL_GPUCommandBuffer* cmd) {
     return true;
 }
 
+bool Session::can_sharpen() const { return impl_->layer_settings; }
+
 bool Session::space_warp() const { return impl_->space_warp && settings_.space_warp; }
 
 Session::SpaceWarpTargets Session::space_warp_targets(float z0, float z1) {
@@ -812,6 +819,15 @@ bool Session::multiview() const {
     return SDL_GetNumberProperty(SDL_GetGPUDeviceProperties(impl_->device), SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER, 1) >= 2;
 }
 
+void Session::set_eye_array_size(int width, int height) {
+    Impl& x = *impl_;
+    eye_array_w_ = std::clamp(width, 1, x.most_w), eye_array_h_ = std::clamp(height, 1, x.most_h);
+    Chain& c = x.eye_array;
+    if (!c.handle || c.held || (c.w == eye_array_w_ && c.h == eye_array_h_)) return;
+    SDL_WaitForGPUIdle(x.device);
+    x.release_chain(c);
+}
+
 SDL_GPUTexture* Session::eye_array() {
     Impl& x = *impl_;
     if (!x.frame_open || !x.frame.shouldRender) return nullptr;
@@ -821,7 +837,7 @@ SDL_GPUTexture* Session::eye_array() {
     if (!c.handle) {
         auto fov = xr_init<XrSwapchainCreateInfoFoveationFB>(XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB);
         fov.flags = XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB;
-        if (!x.make_chain(c, eyes_[0].width, eyes_[0].height, 2, SDL_GPU_TEXTUREFORMAT_INVALID, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT,
+        if (!x.make_chain(c, eye_array_w_ > 0 ? eye_array_w_ : eyes_[0].width, eye_array_h_ > 0 ? eye_array_h_ : eyes_[0].height, 2, SDL_GPU_TEXTUREFORMAT_INVALID, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT,
                           x.foveated ? &fov : nullptr))
             return nullptr;
         c.foveated = x.foveated;
@@ -1007,6 +1023,7 @@ void Session::end_frame() {
         xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW),
         xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW)};
     auto proj = xr_init<XrCompositionLayerProjection>(XR_TYPE_COMPOSITION_LAYER_PROJECTION);
+    auto layer_settings = xr_init<XrCompositionLayerSettingsFB>(XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB);
     auto quad = xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
     const XrCompositionLayerBaseHeader* layers[2] = {};
     u32 layer_count = 0;
@@ -1098,6 +1115,11 @@ void Session::end_frame() {
                 proj.space = x.local;
                 proj.viewCount = 2;
                 proj.views = pv;
+                if (x.layer_settings && settings_.sharpening > 0) {
+                    layer_settings.layerFlags = settings_.sharpening > 1 ? XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB
+                                                                         : XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB;
+                    proj.next = &layer_settings;
+                }
                 layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
                 // The HUD: a transparent panel ahead of the seat, tilted to face the eyes.
                 const Settings& st = settings_;

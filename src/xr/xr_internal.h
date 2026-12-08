@@ -102,6 +102,7 @@ struct Session::Impl {
     int foveation_level = 0; // the level its profile has
     // XR_FB_space_warp (optional): motion vectors and depth with the eyes (Session::space_warp_targets)
     bool space_warp = false;
+    bool layer_settings = false; // XR_FB_composition_layer_settings (optional): Settings::sharpening
     int warp_w = 0, warp_h = 0; // the runtime's recommended size
     SDL_GPUTextureFormat warp_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
     Chain motion, warp_depth;   // two layers each, made on first use
@@ -142,6 +143,7 @@ struct Session::Impl {
     SDL_PixelFormat canvas_format = SDL_PIXELFORMAT_ABGR8888; // = GpuContext::kColorFormat
     Chain eyes[2], quad;
     Chain eye_array; // Session::eye_array: both eyes, made on first use
+    int most_w = 0, most_h = 0; // the largest eye image the runtime takes
     bool eye_array_frame = false; // this frame's eye_array image is acquired (held)
     XrFrameState frame = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
     bool frame_open = false;

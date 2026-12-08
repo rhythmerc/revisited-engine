@@ -93,6 +93,7 @@ struct Settings {
     float eye_scale = 1.0f;   // resolution = 0.7 .. 1.3 of the headset's recommended size
     int foveation = 0;        // foveation = 0..3: fewer pixels shaded towards the eyes' edges (0 none, 3 the most)
     bool space_warp = false;  // space_warp = on: frames at half the refresh, the runtime making the ones between
+    int sharpening = 0;       // sharpening = 0..2: the compositor sharpens the eyes (1 its cheap filter, 2 its best; 0 none)
     static Settings load(const IniDocument& cfg);
     void save(IniDocument& cfg) const;
 };
@@ -171,6 +172,11 @@ public:
     // panel over them (a stereo frame; the window's mirror shows only the canvas).
     SDL_GPUTexture* eye_array();
     SDL_GPUTextureFormat eye_format() const;
+    // eye_array()'s size from its next image on (eye(0)'s at first), within the runtime's largest: for an app that enlarges
+    // what it draws. Before the frame's first eye_array(). Another size than it has waits for the GPU and makes it again.
+    void set_eye_array_size(int width, int height);
+    // Settings::sharpening does something here: the runtime takes it (XR_FB_composition_layer_settings).
+    bool can_sharpen() const;
     bool multiview() const; // the device draws multiview passes (DeviceRequest::multiview, granted)
     // Foveation (Settings::foveation above 0 when the session began, and the runtime and the device have it): the eye
     // image has density maps, fewer pixels shaded towards the edges. Pipelines drawing into it are made with
@@ -275,6 +281,7 @@ private:
     Eye eyes_[2];
     bool eyes_valid_ = false;
     bool stereo_ = false;
+    int eye_array_w_ = 0, eye_array_h_ = 0; // set_eye_array_size's (0: eye(0)'s)
     bool hud_panel_ = false; // the last frame showed the canvas as the race's HUD panel (not the screen)
     bool pointer_on_ = false, pointer_pressed_ = false;
     float pointer_u_ = 0, pointer_v_ = 0;
