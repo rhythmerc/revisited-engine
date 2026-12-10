@@ -175,6 +175,7 @@ struct Session::Impl {
         u32 count = 0;
         bool due = false; // the last frame was drawn: the next is its repeat
     } repeat;
+    bool ahead = false; // half rate: the frame open is drawn for the refresh after the one just repeated (begin_frame)
     XrView views[2] = {xr_init<XrView>(XR_TYPE_VIEW), xr_init<XrView>(XR_TYPE_VIEW)};
     Pose head;
 

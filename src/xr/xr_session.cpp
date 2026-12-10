@@ -998,21 +998,11 @@ bool Session::begin_frame() {
         return t && *t == '1';
     }();
     x.timing.on = timing;
-    // Half rate: the last frame again, at this display time, before the next one is drawn.
-    if (x.repeat.due && half_rate()) {
-        x.repeat.due = false;
-        auto rf = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
-        auto rw = xr_init<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
-        if (!x.check(x.xrWaitFrame(x.session, &rw, &rf), "xrWaitFrame")) return false;
-        auto rb = xr_init<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
-        if (!x.check(x.xrBeginFrame(x.session, &rb), "xrBeginFrame")) return false;
-        auto re = xr_init<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
-        re.displayTime = rf.predictedDisplayTime;
-        re.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        re.layerCount = rf.shouldRender ? x.repeat.count : 0;
-        re.layers = x.repeat.layers;
-        if (!x.check(x.xrEndFrame(x.session, &re), "xrEndFrame")) return false;
-    }
+    // Half rate: the last frame again at this refresh, and the next drawn meanwhile for the refresh after, then waited for
+    // and sent (end_frame). The frame has two refreshes on the CPU and the GPU, as with space warp; drawn after the repeat,
+    // for its own refresh, it had one.
+    x.ahead = false;
+    const bool repeat = x.repeat.due && half_rate();
     x.repeat.due = false;
     x.frame = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
     auto wi = xr_init<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
@@ -1026,6 +1016,16 @@ bool Session::begin_frame() {
     }
     auto bi = xr_init<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
     if (!x.check(x.xrBeginFrame(x.session, &bi), "xrBeginFrame")) return false;
+    if (repeat) {
+        auto re = xr_init<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
+        re.displayTime = x.frame.predictedDisplayTime;
+        re.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        re.layerCount = x.frame.shouldRender ? x.repeat.count : 0;
+        re.layers = x.repeat.layers;
+        if (!x.check(x.xrEndFrame(x.session, &re), "xrEndFrame")) return false;
+        x.ahead = true;
+        x.frame.predictedDisplayTime += std::max<XrDuration>(x.frame.predictedDisplayPeriod, 0);
+    }
     x.frame_open = true;
 
     const XrTime t = x.frame.predictedDisplayTime;
@@ -1281,6 +1281,19 @@ void Session::end_frame() {
     }
 #endif
 
+    // Half rate: the refresh this frame was drawn for, waited for now (begin_frame).
+    double ahead_wait = 0;
+    if (std::exchange(x.ahead, false)) {
+        auto fs = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
+        auto wi = xr_init<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
+        const Uint64 w0 = SDL_GetTicksNS();
+        if (!x.check(x.xrWaitFrame(x.session, &wi, &fs), "xrWaitFrame")) return;
+        ahead_wait = double(SDL_GetTicksNS() - w0) / 1e6;
+        auto bi = xr_init<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
+        if (!x.check(x.xrBeginFrame(x.session, &bi), "xrBeginFrame")) return;
+        x.frame.predictedDisplayTime = fs.predictedDisplayTime; // (the poses are for the one expected: the same, unless late)
+        if (!fs.shouldRender) layer_count = 0;
+    }
     auto ei = xr_init<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
     ei.displayTime = x.frame.predictedDisplayTime;
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1312,7 +1325,8 @@ void Session::end_frame() {
     if (x.timing.on) {
         Impl::Timing& tm = x.timing;
         const Uint64 t3 = SDL_GetTicksNS();
-        tm.images += double(t1 - t0) / 1e6, tm.copy += double(t2 - t1) / 1e6, tm.end += double(t3 - t2) / 1e6;
+        tm.images += double(t1 - t0) / 1e6, tm.copy += double(t2 - t1) / 1e6, tm.end += double(t3 - t2) / 1e6 - ahead_wait;
+        tm.wait += ahead_wait;
         ++tm.frames;
         if (!tm.window_start) tm.window_start = t3;
         if (t3 - tm.window_start > 3'000'000'000ull && tm.frames > 0) {
