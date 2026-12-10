@@ -812,13 +812,30 @@ SDL_GPUTexture* GpuContext::acquire_texture(Uploader& up, u32 w, u32 h, const u3
     if (w == 0 || h == 0) return nullptr;
     // A 128-bit content key over the texels.
     const std::array<u64, 2> hash = known ? *known : texel_hash(rgba, size_t(w) * h);
-    TextureKey key{w, h, {hash[0], hash[1]}, alpha_test < 0 ? -1 : int(std::lround(std::min(alpha_test, 1.0f) * 65536.0f))};
+    TextureKey key{w, h, {hash[0], hash[1]}, alpha_test < 0 ? -1 : int(std::lround(std::min(alpha_test, 1.0f) * 65536.0f)), 0};
     if (auto it = textures_by_key_.find(key); it != textures_by_key_.end()) {
         ++shared_textures_[it->second].holders;
         return it->second;
     }
     if (!rgba) return nullptr; // (asked for by its hash alone, and not held)
     SDL_GPUTexture* t = up.texture_rgba(w, h, rgba, true, alpha_test);
+    if (t) {
+        textures_by_key_[key] = t;
+        shared_textures_[t] = {key, 1};
+    }
+    return t;
+}
+
+SDL_GPUTexture* GpuContext::acquire_blocks(Uploader& up, SDL_GPUTextureFormat format, u32 w, u32 h, u32 levels, const u8* blocks,
+                                           u64 size, const std::array<u64, 2>& hash, float alpha_test) {
+    if (w == 0 || h == 0 || format == SDL_GPU_TEXTUREFORMAT_INVALID) return nullptr;
+    TextureKey key{w, h, {hash[0], hash[1]}, alpha_test < 0 ? -1 : int(std::lround(std::min(alpha_test, 1.0f) * 65536.0f)), int(format)};
+    if (auto it = textures_by_key_.find(key); it != textures_by_key_.end()) {
+        ++shared_textures_[it->second].holders;
+        return it->second;
+    }
+    if (!blocks) return nullptr;
+    SDL_GPUTexture* t = up.texture_blocks(format, w, h, levels, blocks, size);
     if (t) {
         textures_by_key_[key] = t;
         shared_textures_[t] = {key, 1};
@@ -990,11 +1007,10 @@ SDL_GPUTexture* Uploader::texture_rgba(u32 w, u32 h, const u32* rgba, bool mipma
     return tex;
 }
 
-void Uploader::update_rgba(SDL_GPUTexture* tex, u32 w, u32 h, const u32* rgba, bool mipmaps, bool cycle, float alpha_test) {
-    pending_.push_back({nullptr, tex, stage(rgba, w * h * 4), w * h * 4, w, h, 0, cycle});
-    if (!mipmaps) return;
+void for_each_mip(const u32* rgba, u32 w, u32 h, float alpha_test,
+                  const std::function<void(u32 level, u32 w, u32 h, const u32* texels)>& level_out) {
     // With an alpha test, each level is made from the one above as it was before its alpha was scaled (`level`), and
-    // the scaled copy (`shown`) is what is uploaded.
+    // the scaled copy (`shown`) is what is given.
     const float ref = alpha_test * 255.0f;
     const double cover = alpha_test >= 0 ? double(count_over(rgba, size_t(w) * h, ref)) / double(size_t(w) * h) : 0;
     std::vector<u32> level, above_copy, shown;
@@ -1002,16 +1018,87 @@ void Uploader::update_rgba(SDL_GPUTexture* tex, u32 w, u32 h, const u32* rgba, b
     for (u32 i = 1, n = mip_levels(w, h); i < n; ++i) {
         level = half_size(above, w, h);
         w = std::max(1u, w / 2), h = std::max(1u, h / 2);
-        const u32* upload = level.data();
+        const u32* given = level.data();
         if (alpha_test >= 0) {
             shown = level;
             keep_cover(shown, size_t(std::llround(cover * double(shown.size()))), ref);
-            upload = shown.data();
+            given = shown.data();
         }
-        pending_.push_back({nullptr, tex, stage(upload, w * h * 4), w * h * 4, w, h, i, false});
+        level_out(i, w, h, given);
         above_copy.swap(level);
         above = above_copy.data();
     }
+}
+
+void Uploader::update_rgba(SDL_GPUTexture* tex, u32 w, u32 h, const u32* rgba, bool mipmaps, bool cycle, float alpha_test) {
+    pending_.push_back({nullptr, tex, stage(rgba, w * h * 4), w * h * 4, w, h, 0, cycle});
+    if (!mipmaps) return;
+    for_each_mip(rgba, w, h, alpha_test, [&](u32 i, u32 lw, u32 lh, const u32* texels) {
+        pending_.push_back({nullptr, tex, stage(texels, lw * lh * 4), lw * lh * 4, lw, lh, i, false});
+    });
+}
+
+bool texture_block(SDL_GPUTextureFormat f, u32* w, u32* h, u32* bytes) {
+    u32 bw = 4, bh = 4, b = 16;
+    switch (f) {
+    case SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM:
+    case SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM_SRGB:
+    case SDL_GPU_TEXTUREFORMAT_BC4_R_UNORM: b = 8; break;
+    case SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM:
+    case SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM_SRGB:
+    case SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM:
+    case SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM_SRGB:
+    case SDL_GPU_TEXTUREFORMAT_BC5_RG_UNORM:
+    case SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM:
+    case SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM_SRGB: break;
+#define GT3R_ASTC(W, H)                                                                                                \
+    case SDL_GPU_TEXTUREFORMAT_ASTC_##W##x##H##_UNORM:                                                                 \
+    case SDL_GPU_TEXTUREFORMAT_ASTC_##W##x##H##_UNORM_SRGB: bw = W, bh = H; break;
+        GT3R_ASTC(4, 4) GT3R_ASTC(5, 4) GT3R_ASTC(5, 5) GT3R_ASTC(6, 5) GT3R_ASTC(6, 6) GT3R_ASTC(8, 5) GT3R_ASTC(8, 6)
+        GT3R_ASTC(8, 8) GT3R_ASTC(10, 5) GT3R_ASTC(10, 6) GT3R_ASTC(10, 8) GT3R_ASTC(10, 10) GT3R_ASTC(12, 10) GT3R_ASTC(12, 12)
+#undef GT3R_ASTC
+    default: return false;
+    }
+    if (w) *w = bw;
+    if (h) *h = bh;
+    if (bytes) *bytes = b;
+    return true;
+}
+
+u64 block_bytes(SDL_GPUTextureFormat format, u32 w, u32 h, u32 levels) {
+    u32 bw, bh, b;
+    if (!texture_block(format, &bw, &bh, &b)) return 0;
+    u64 all = 0;
+    for (u32 i = 0; i < levels; ++i) {
+        all += u64((w + bw - 1) / bw) * ((h + bh - 1) / bh) * b;
+        w = std::max(1u, w / 2), h = std::max(1u, h / 2);
+    }
+    return all;
+}
+
+SDL_GPUTexture* Uploader::texture_blocks(SDL_GPUTextureFormat format, u32 w, u32 h, u32 levels, const u8* blocks, u64 size) {
+    if (w == 0 || h == 0 || levels == 0 || size < block_bytes(format, w, h, levels)) return nullptr;
+    if (!SDL_GPUTextureSupportsFormat(device_, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) return nullptr;
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = format;
+    ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    ti.width = w;
+    ti.height = h;
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = levels;
+    SDL_GPUTexture* tex = SDL_CreateGPUTexture(device_, &ti);
+    if (!tex) return nullptr;
+    note_gpu_submits(device_, 1); // Vulkan: a submit that sets the texture's layout
+    u64 at = 0;
+    for (u32 i = 0; i < levels; ++i) {
+        const u32 n = u32(block_bytes(format, w, h, 1));
+        // (pixels_per_row 0: the rows tightly packed, whole blocks)
+        pending_.push_back({nullptr, tex, stage(blocks + at, n), n, w, h, i, false, true});
+        at += n;
+        w = std::max(1u, w / 2), h = std::max(1u, h / 2);
+    }
+    return tex;
 }
 
 bool Uploader::submit() {
@@ -1036,8 +1123,8 @@ bool Uploader::submit() {
                     SDL_GPUTextureTransferInfo src{};
                     src.transfer_buffer = t;
                     src.offset = p.offset;
-                    src.pixels_per_row = p.width;
-                    src.rows_per_layer = p.height;
+                    src.pixels_per_row = p.packed ? 0 : p.width;
+                    src.rows_per_layer = p.packed ? 0 : p.height;
                     SDL_GPUTextureRegion dst{};
                     dst.texture = p.texture;
                     dst.mip_level = p.level;

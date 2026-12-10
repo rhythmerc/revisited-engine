@@ -24,6 +24,7 @@
 #include <SDL3/SDL.h>
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -216,7 +217,12 @@ public:
     // `alpha_test`: as Uploader::texture_rgba's (the same texels with another threshold are another texture).
     SDL_GPUTexture* acquire_texture(Uploader& up, u32 width, u32 height, const u32* rgba,
                                     const std::array<u64, 2>* hash = nullptr, float alpha_test = -1);
-    // Drops a hold from acquire_texture; other textures are released outright.
+    // The same for a texture already in a block format (scene::Texture::blocks): `levels` mip levels of `size` bytes
+    // (block_bytes), its alpha test applied already (the threshold only tells it from the same picture's others).
+    // `blocks` null: the texture held already, or null when none is.
+    SDL_GPUTexture* acquire_blocks(Uploader& up, SDL_GPUTextureFormat format, u32 width, u32 height, u32 levels,
+                                   const u8* blocks, u64 size, const std::array<u64, 2>& hash, float alpha_test = -1);
+    // Drops a hold from acquire_texture or acquire_blocks; other textures are released outright.
     void release_texture(SDL_GPUTexture* texture);
     // Before rewriting a texture's texels: takes it out of the sharing when the caller is its
     // only holder (true; it is then the caller's own, released with release_texture as before).
@@ -291,6 +297,7 @@ private:
         u32 width, height;
         u64 hash[2]; // two independent 64-bit hashes of the texels
         int alpha_test; // the threshold in 1/65536ths, -1 none
+        int format;     // SDL_GPUTextureFormat of acquire_blocks; 0: RGBA8 texels
         auto operator<=>(const TextureKey&) const = default;
     };
     struct SharedTexture {
@@ -312,6 +319,18 @@ u32 mip_levels(u32 w, u32 h);
 // The next mip level of RGBA8 texels: max(1, w / 2) x max(1, h / 2), each texel the rounded
 // mean of its 2 x 2 block (what a linear blit of the level above gives).
 std::vector<u32> half_size(const u32* rgba, u32 w, u32 h);
+// The smaller mip levels of w x h RGBA8 texels, down to 1 x 1, as Uploader::texture_rgba uploads them: `level` gets
+// each one's number (1 up), size and texels. With an alpha test (>= 0: scene::Texture::alpha_test) each level's alpha
+// is scaled so the share of its texels over the threshold stays the picture's.
+void for_each_mip(const u32* rgba, u32 w, u32 h, float alpha_test,
+                  const std::function<void(u32 level, u32 w, u32 h, const u32* texels)>& level);
+
+// A block-compressed texture format's block: its width and height in texels and its size in bytes (BC1 to BC7, ASTC
+// LDR, sRGB or not). False for any other format.
+bool texture_block(SDL_GPUTextureFormat format, u32* w, u32* h, u32* bytes);
+// The bytes of a w x h texture's first `levels` mip levels in a block format (the largest first, each side halving
+// to no less than 1, each level whole blocks); 0 for a format that is not one.
+u64 block_bytes(SDL_GPUTextureFormat format, u32 w, u32 h, u32 levels);
 
 // GPU work submitted since the last presented frame. With a window, SDL's Vulkan backend
 // recycles finished command buffers (their fences, transfer buffers and the resources released
@@ -352,6 +371,9 @@ public:
     // still drawing keep the old texels.
     void update_rgba(SDL_GPUTexture* texture, u32 width, u32 height, const u32* rgba, bool mipmaps, bool cycle,
                      float alpha_test = -1);
+    // A texture in a block format (texture_block) from its first `levels` mip levels' blocks, back to back (`size`:
+    // block_bytes'). Null when the device cannot sample the format.
+    SDL_GPUTexture* texture_blocks(SDL_GPUTextureFormat format, u32 width, u32 height, u32 levels, const u8* blocks, u64 size);
     bool submit();
 
 private:
@@ -361,6 +383,7 @@ private:
         u32 offset, size; // in staging_
         u32 width, height, level;
         bool cycle;
+        bool packed = false; // rows tightly packed (a block format's)
     };
     u32 stage(const void* data, u32 size);
     SDL_GPUDevice* device_;

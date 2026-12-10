@@ -174,6 +174,12 @@ struct Texture {
     // streamed world loads a picture once for every part drawing it.
     bool by_hash = false;
     std::array<u64, 2> hash{};
+    // Instead of texels: the picture already in a GPU's block format (an SDL_GPUTextureFormat; 0, none: `rgba` is the
+    // picture), its first `block_levels` mip levels back to back (render::block_bytes), any alpha test already applied
+    // to them. `hash` names them: models drawing the same blocks share one texture (by_hash: those held already).
+    int block_format = 0;
+    u32 block_levels = 0;
+    std::shared_ptr<const std::vector<u8>> blocks;
 };
 
 struct Model {

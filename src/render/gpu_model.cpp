@@ -168,7 +168,12 @@ void GpuModel::upload(const std::vector<scene::Vertex>& vertices, const std::vec
     }
     for (size_t k = 0; k < textures.size(); ++k) {
         const scene::Texture& t = textures[k];
-        if (t.width && t.height && t.rgba.size() >= size_t(t.width) * t.height) {
+        if (t.block_format && t.width && t.height && (t.blocks || t.by_hash)) {
+            const auto format = SDL_GPUTextureFormat(t.block_format);
+            textures_[k].texture = ctx_->acquire_blocks(up, format, t.width, t.height, t.block_levels, t.blocks ? t.blocks->data() : nullptr,
+                                                        t.blocks ? t.blocks->size() : 0, t.hash, t.alpha_test);
+            textures_[k].width = t.width, textures_[k].height = t.height;
+        } else if (t.width && t.height && t.rgba.size() >= size_t(t.width) * t.height) {
             // (texels that are exactly the picture: their hash, made once for every model sharing them)
             const std::array<u64, 2> hash = t.rgba.size() == size_t(t.width) * t.height ? t.rgba.hash()
                                                                                        : texel_hash(t.rgba.data(), size_t(t.width) * t.height);

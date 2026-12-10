@@ -57,6 +57,45 @@ TEST(render_half_size_averages_each_block) {
     CHECK(h.size() == 2 && h[0] == 0x00000080u && h[1] == 0x00000020u);
 }
 
+TEST(render_block_formats_sizes) {
+    u32 w = 0, h = 0, b = 0;
+    CHECK(texture_block(SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, &w, &h, &b) && w == 4 && h == 4 && b == 8);
+    CHECK(texture_block(SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM_SRGB, &w, &h, &b) && w == 4 && h == 4 && b == 16);
+    CHECK(texture_block(SDL_GPU_TEXTUREFORMAT_ASTC_6x5_UNORM, &w, &h, &b) && w == 6 && h == 5 && b == 16);
+    CHECK(!texture_block(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &w, &h, &b));
+    // 4x4 blocks of 16 bytes: 8 x 8 is 4 blocks, then 4 x 4 one, 2 x 2 one (part of a block is a whole one), 1 x 1 one.
+    CHECK(block_bytes(SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM, 8, 8, 4) == (4 + 1 + 1 + 1) * 16);
+    // 6 x 6 blocks over 13 x 7: 3 x 2 of them; then 6 x 3: 1.
+    CHECK(block_bytes(SDL_GPU_TEXTUREFORMAT_ASTC_6x6_UNORM, 13, 7, 2) == (6 + 1) * 16);
+    CHECK(block_bytes(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 8, 8, 1) == 0);
+}
+
+TEST(render_each_mip_level_keeps_an_alpha_tested_pictures_cover) {
+    // A 4 x 4 picture whose alpha is 255 in a quarter of its texels (one 2 x 2 corner) and 0 elsewhere: half sized,
+    // that corner is one texel of four, still 255; at 1 x 1 the mean (64) is scaled back over the threshold (0.5) only
+    // when the cover is kept (a quarter of one texel rounds to none: left alone).
+    std::vector<u32> t(16, 0x00FFFFFFu);
+    for (int i : {0, 1, 4, 5}) t[size_t(i)] = 0xFFFFFFFFu;
+    std::vector<std::array<u32, 3>> seen;
+    for_each_mip(t.data(), 4, 4, -1, [&](u32 level, u32 w, u32 h, const u32* px) { seen.push_back({level, w * h, px[0] >> 24}); });
+    CHECK(seen.size() == 2 && seen[0][0] == 1 && seen[0][1] == 4 && seen[0][2] == 255 && seen[1][1] == 1 && seen[1][2] == 64);
+    // An 8 x 8 picture whose top three rows are opaque (3/8 of it) and the rest clear. Halved, its second row is the
+    // mean of an opaque and a clear one (alpha 128): 4 of its 16 texels over 0.6 without the test. With it, 6 (3/8) are
+    // wanted over: the four of alpha 128 are lifted together, 8 over.
+    std::vector<u32> part(64, 0x00FFFFFFu);
+    for (int i = 0; i < 24; ++i) part[size_t(i)] = 0xFFFFFFFFu;
+    const auto over_at_4x4 = [&](float alpha_test) {
+        size_t over = 0;
+        for_each_mip(part.data(), 8, 8, alpha_test, [&](u32, u32 w, u32 h, const u32* px) {
+            if (w == 4)
+                for (u32 i = 0; i < w * h; ++i) over += float(px[i] >> 24) > 0.6f * 255.0f;
+        });
+        return over;
+    };
+    CHECK(over_at_4x4(-1) == 4);
+    CHECK(over_at_4x4(0.6f) == 8);
+}
+
 TEST(render_pending_gpu_work_waits_past_a_limit_until_a_frame) {
     PendingGpuWork w;
     for (u32 i = 1; i < PendingGpuWork::kMaxSubmits; ++i) CHECK(!w.add(1, 1024));
