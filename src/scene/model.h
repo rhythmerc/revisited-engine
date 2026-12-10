@@ -169,6 +169,11 @@ struct Texture {
     // A livery's coverage of each texel (0..255; gtm1::overlay_livery), null when no livery covers it: the
     // lower-detail models take a livery from the textures that have one (formats/model/livery_transfer.h).
     std::shared_ptr<const std::vector<u8>> livery_cover;
+    // Without texels: the texture of this size and alpha_test whose texels have this hash (Texels::hash), shared with
+    // the models already holding it on the GPU (render::GpuContext::acquire_texture); none when no model holds it. A
+    // streamed world loads a picture once for every part drawing it.
+    bool by_hash = false;
+    std::array<u64, 2> hash{};
 };
 
 struct Model {

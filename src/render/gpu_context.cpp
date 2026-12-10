@@ -817,6 +817,7 @@ SDL_GPUTexture* GpuContext::acquire_texture(Uploader& up, u32 w, u32 h, const u3
         ++shared_textures_[it->second].holders;
         return it->second;
     }
+    if (!rgba) return nullptr; // (asked for by its hash alone, and not held)
     SDL_GPUTexture* t = up.texture_rgba(w, h, rgba, true, alpha_test);
     if (t) {
         textures_by_key_[key] = t;

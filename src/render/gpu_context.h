@@ -211,7 +211,8 @@ public:
     // counted per holder (GpuModel). GT3 repeats most textures across LOD sets and models (a
     // race: 3,674 uploads, 839 distinct), and the Galaxy A15's Mali driver spends ~185 KB of
     // memory on every texture object besides its texels. New ones upload with `up`.
-    // `hash` (when known): texel_hash of the width x height texels.
+    // `hash` (when known): texel_hash of the width x height texels. `rgba` null with a hash: the texture held already,
+    // or null when none is.
     // `alpha_test`: as Uploader::texture_rgba's (the same texels with another threshold are another texture).
     SDL_GPUTexture* acquire_texture(Uploader& up, u32 width, u32 height, const u32* rgba,
                                     const std::array<u64, 2>* hash = nullptr, float alpha_test = -1);
