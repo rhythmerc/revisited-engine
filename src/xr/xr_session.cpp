@@ -129,6 +129,7 @@ Settings Settings::load(const IniDocument& cfg) {
     if (auto v = number(cfg, "resolution")) s.eye_scale = clampf(*v, 0.5f, 1.5f);
     if (auto v = number(cfg, "foveation")) s.foveation = int(clampf(*v, 0, 3));
     s.space_warp = flag(cfg, "space_warp", s.space_warp);
+    s.half_rate = flag(cfg, "half_rate", s.half_rate);
     if (auto v = number(cfg, "sharpening")) s.sharpening = int(clampf(*v, 0, 2));
     return s;
 }
@@ -155,6 +156,7 @@ void Settings::save(IniDocument& cfg) const {
     cfg.set("vr", "resolution", fmt(eye_scale));
     cfg.set("vr", "foveation", std::to_string(foveation));
     cfg.set("vr", "space_warp", space_warp ? "on" : "off");
+    cfg.set("vr", "half_rate", half_rate ? "on" : "off");
     cfg.set("vr", "sharpening", std::to_string(sharpening));
 }
 
@@ -831,6 +833,7 @@ Session::GpuLoad Session::gpu_load() {
 bool Session::can_sharpen() const { return impl_->layer_settings; }
 
 bool Session::space_warp() const { return impl_->space_warp && settings_.space_warp; }
+bool Session::half_rate() const { return settings_.half_rate && !space_warp(); }
 
 Session::SpaceWarpTargets Session::space_warp_targets(float z0, float z1) {
     Impl& x = *impl_;
@@ -995,6 +998,22 @@ bool Session::begin_frame() {
         return t && *t == '1';
     }();
     x.timing.on = timing;
+    // Half rate: the last frame again, at this display time, before the next one is drawn.
+    if (x.repeat.due && half_rate()) {
+        x.repeat.due = false;
+        auto rf = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
+        auto rw = xr_init<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
+        if (!x.check(x.xrWaitFrame(x.session, &rw, &rf), "xrWaitFrame")) return false;
+        auto rb = xr_init<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
+        if (!x.check(x.xrBeginFrame(x.session, &rb), "xrBeginFrame")) return false;
+        auto re = xr_init<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
+        re.displayTime = rf.predictedDisplayTime;
+        re.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        re.layerCount = rf.shouldRender ? x.repeat.count : 0;
+        re.layers = x.repeat.layers;
+        if (!x.check(x.xrEndFrame(x.session, &re), "xrEndFrame")) return false;
+    }
+    x.repeat.due = false;
     x.frame = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
     auto wi = xr_init<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
     const Uint64 t_wait = SDL_GetTicksNS();
@@ -1267,7 +1286,29 @@ void Session::end_frame() {
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     ei.layerCount = layer_count;
     ei.layers = layers;
-    x.check(x.xrEndFrame(x.session, &ei), "xrEndFrame");
+    const bool ended = x.check(x.xrEndFrame(x.session, &ei), "xrEndFrame");
+    // Half rate: these layers kept to be sent again (their swapchains' last released images: the same pictures).
+    if (ended && half_rate() && x.frame.shouldRender && layer_count > 0) {
+        Impl::Repeat& r = x.repeat;
+        r.count = 0;
+        u32 quads = 0;
+        for (u32 i = 0; i < layer_count; ++i) {
+            if (layers[i]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+                const auto& p = *reinterpret_cast<const XrCompositionLayerProjection*>(layers[i]);
+                r.proj = p;
+                for (u32 v = 0; v < p.viewCount && v < 2; ++v) r.views[v] = p.views[v], r.views[v].next = nullptr;
+                r.proj.views = r.views;
+                r.proj.next = nullptr;
+                if (p.next) r.settings = *reinterpret_cast<const XrCompositionLayerSettingsFB*>(p.next), r.settings.next = nullptr,
+                            r.proj.next = &r.settings;
+                r.layers[r.count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&r.proj);
+            } else if (layers[i]->type == XR_TYPE_COMPOSITION_LAYER_QUAD && quads < 3) {
+                r.quads[quads] = *reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
+                r.layers[r.count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&r.quads[quads++]);
+            }
+        }
+        r.due = r.count > 0;
+    }
     if (x.timing.on) {
         Impl::Timing& tm = x.timing;
         const Uint64 t3 = SDL_GetTicksNS();

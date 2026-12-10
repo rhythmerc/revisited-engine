@@ -93,6 +93,10 @@ struct Settings {
     float eye_scale = 1.0f;   // resolution = 0.7 .. 1.3 of the headset's recommended size
     int foveation = 0;        // foveation = 0..3: fewer pixels shaded towards the eyes' edges (0 none, 3 the most)
     bool space_warp = false;  // space_warp = on: frames at half the refresh, the runtime making the ones between
+    // half_rate = on: without space warp, each frame shown for two refreshes: its layers sent again at the next display
+    // time, the compositor turning them to the head's pose then (its timewarp: positional with the headset's own
+    // setting), so the frames are evenly paced at half the refresh.
+    bool half_rate = false;
     int sharpening = 0;       // sharpening = 0..2: the compositor sharpens the eyes (1 its cheap filter, 2 its best; 0 none)
     static Settings load(const IniDocument& cfg);
     void save(IniDocument& cfg) const;
@@ -211,6 +215,10 @@ public:
         SDL_GPUTextureFormat motion_format = SDL_GPU_TEXTUREFORMAT_INVALID, depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
     };
     bool space_warp() const;
+    // Settings::half_rate, while space warp is not running (it has the runtime's own half rate).
+    bool half_rate() const;
+    // Refreshes each drawn frame is shown for: 2 with space warp or half_rate, else 1.
+    int refreshes_per_frame() const { return space_warp() || half_rate() ? 2 : 1; }
     SpaceWarpTargets space_warp_targets(float z0, float z1);
     bool stereo_submitted() const { return stereo_; }
     bool eyes_valid() const { return eyes_valid_; } // the eye poses of this frame are tracked

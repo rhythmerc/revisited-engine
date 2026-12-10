@@ -161,6 +161,20 @@ struct Session::Impl {
     bool eye_array_frame = false; // this frame's eye_array image is acquired (held)
     XrFrameState frame = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
     bool frame_open = false;
+    // Settings::half_rate: the last drawn frame's layers, sent again at the next display time (Session::begin_frame).
+    struct Repeat {
+        XrCompositionLayerProjection proj = xr_init<XrCompositionLayerProjection>(XR_TYPE_COMPOSITION_LAYER_PROJECTION);
+        XrCompositionLayerProjectionView views[2] = {
+            xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW),
+            xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW)};
+        XrCompositionLayerSettingsFB settings = xr_init<XrCompositionLayerSettingsFB>(XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB);
+        XrCompositionLayerQuad quads[3] = {xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD),
+                                           xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD),
+                                           xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD)};
+        const XrCompositionLayerBaseHeader* layers[4] = {};
+        u32 count = 0;
+        bool due = false; // the last frame was drawn: the next is its repeat
+    } repeat;
     XrView views[2] = {xr_init<XrView>(XR_TYPE_VIEW), xr_init<XrView>(XR_TYPE_VIEW)};
     Pose head;
 
