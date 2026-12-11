@@ -262,7 +262,7 @@ SDL_GPUShader* GpuContext::make_shader(Stage stage) {
 }
 
 SDL_GPUShader* GpuContext::create_shader(const ShaderCode& code, bool vertex, Uint32 samplers,
-                                         Uint32 uniform_buffers) {
+                                         Uint32 uniform_buffers, Uint32 storage_buffers) {
     SDL_GPUShaderCreateInfo info{};
     SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
     SDL_PropertiesID props = 0;
@@ -296,6 +296,7 @@ SDL_GPUShader* GpuContext::create_shader(const ShaderCode& code, bool vertex, Ui
     info.stage = vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT;
     info.num_samplers = samplers;
     info.num_uniform_buffers = uniform_buffers;
+    info.num_storage_buffers = storage_buffers;
     SDL_GPUShader* s = SDL_CreateGPUShader(device_, &info);
     if (!s) LOG_WARN("Shader creation failed: %s", SDL_GetError());
     if (props) SDL_DestroyProperties(props);

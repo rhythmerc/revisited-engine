@@ -194,7 +194,9 @@ public:
 
     // A shader from `code` in a format the device takes (OpenGL ES: its GLSL ES), with
     // `samplers` sampled textures and `uniform_buffers` uniform buffers; null (logged) on failure.
-    SDL_GPUShader* create_shader(const ShaderCode& code, bool vertex, Uint32 samplers, Uint32 uniform_buffers);
+    // `storage_buffers`: read-only storage buffers it reads (SPIR-V: in set 2 for a fragment shader, after its samplers).
+    SDL_GPUShader* create_shader(const ShaderCode& code, bool vertex, Uint32 samplers, Uint32 uniform_buffers,
+                                 Uint32 storage_buffers = 0);
 
     SDL_GPUGraphicsPipeline* pipeline(const PipelineKey& key);
     // Creates the pipelines races and menus draw with on a background thread, ahead of their
