@@ -1,0 +1,68 @@
+SDL main (the VR builds' SDL), after sdl-main-gpu-timing.patch: a buffer bound again in a command buffer that already
+holds it is not searched for in its list of used buffers. That search ran on every vertex and index buffer bind and grew
+with each buffer drawn from, so a frame of thousands of draws, each from its own buffers, spent most of its recording in
+it (a streamed track on a Quest 3: 32 ms to record a frame, 23 ms with this). Each buffer notes the command buffer that
+last tracked it, cleared when that one is cleaned up; a buffer last tracked elsewhere is added again without a search
+(each entry holds and releases its own reference). The lists of used resources also grow by doubling instead of one at a
+time.
+Applied by cmake/Dependencies.cmake after sdl-main-gpu-timing.patch.
+
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -564,6 +564,9 @@
+     bool transitioned;
+     bool markedForDestroy; // so that defrag doesn't double-free
+     VulkanUniformBuffer *uniformBufferForDefrag;
++    // The command buffer that last tracked it (usedBuffers), cleared when that one is cleaned up: binding it again
++    // there needs no search of the list, which grows with every buffer drawn from (thousands a frame).
++    struct VulkanCommandBuffer *trackedBy;
+ };
+ 
+ struct VulkanBufferContainer
+@@ -2482,7 +2485,8 @@
+     }                                                           \
+                                                                 \
+     if (commandBuffer->count == commandBuffer->capacity) {      \
+-        commandBuffer->capacity += 1;                           \
++        commandBuffer->capacity =                               \
++            commandBuffer->capacity ? commandBuffer->capacity * 2 : 4; \
+         commandBuffer->array = SDL_realloc(                     \
+             commandBuffer->array,                               \
+             commandBuffer->capacity * sizeof(type));            \
+@@ -2496,13 +2500,19 @@
+     VulkanCommandBuffer *commandBuffer,
+     VulkanBuffer *buffer)
+ {
+-    TRACK_RESOURCE(
+-        buffer,
+-        VulkanBuffer *,
+-        usedBuffers,
+-        usedBufferCount,
+-        usedBufferCapacity,
+-        buffer->referenceCount);
++    /* Already tracked by this command buffer: nothing to do. Otherwise added without searching the list (a buffer last
++     * tracked by another command buffer may be in it twice: each entry holds and releases its own reference). */
++    if (buffer->trackedBy == commandBuffer) {
++        return;
++    }
++    if (commandBuffer->usedBufferCount == commandBuffer->usedBufferCapacity) {
++        commandBuffer->usedBufferCapacity = commandBuffer->usedBufferCapacity ? commandBuffer->usedBufferCapacity * 2 : 4;
++        commandBuffer->usedBuffers = SDL_realloc(commandBuffer->usedBuffers, commandBuffer->usedBufferCapacity * sizeof(VulkanBuffer *));
++    }
++    commandBuffer->usedBuffers[commandBuffer->usedBufferCount] = buffer;
++    commandBuffer->usedBufferCount += 1;
++    buffer->trackedBy = commandBuffer;
++    SDL_AtomicIncRef(&buffer->referenceCount);
+ }
+ 
+ // Use this function when a GPU buffer is part of a transfer operation.
+@@ -11030,6 +11040,9 @@
+     // Decrement reference counts
+ 
+     for (Sint32 i = 0; i < commandBuffer->usedBufferCount; i += 1) {
++        if (commandBuffer->usedBuffers[i]->trackedBy == commandBuffer) {
++            commandBuffer->usedBuffers[i]->trackedBy = NULL;
++        }
+         (void)SDL_AtomicDecRef(&commandBuffer->usedBuffers[i]->referenceCount);
+     }
+     commandBuffer->usedBufferCount = 0;
