@@ -1124,8 +1124,8 @@ bool View3D::upload_clipped(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
             // The mesh's vertices in clip space, and whether GT3's VU clips them: with a margin, so
             // every vertex model.vert finds outside is (a triangle the static draw leaves out is
             // always here; the clipped draw drops what the GPU keeps itself).
-            const size_t first = size_t(mesh.vertex_offset);
-            const size_t end = mi + 1 < meshes.size() ? size_t(meshes[mi + 1].vertex_offset) : g->vertices.size();
+            const size_t first = size_t(mesh.first_vertex);
+            const size_t end = mi + 1 < meshes.size() ? size_t(meshes[mi + 1].first_vertex) : g->vertices.size();
             if (end < first || end > g->vertices.size()) return;
             const Mat4 mvp = view_proj * m.world;
             clip.resize(end - first);

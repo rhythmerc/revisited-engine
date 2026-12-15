@@ -26,6 +26,15 @@ public:
     // `keep_geometry`: also keep the vertices and indices on the CPU (geometry()), for the
     // triangles GT3 clips at the guard band (DrawItem::guard_band).
     GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry = false);
+    // Joined: every index counted from the buffer's first vertex (MeshInfo::vertex_offset 0 for
+    // all), and no wireframe lines, so the index ranges of meshes side by side meet: meshes drawn
+    // alike can be drawn in one call (MeshInfo::joins).
+    enum class Layout { Wireframe, Joined };
+    GpuModel(GpuContext& ctx, const scene::Model& model, Layout layout);
+    struct Geometry;
+    struct MeshInfo;
+    // The buffers' contents and the meshes' draw info as the constructor lays them out.
+    static void lay_out(const scene::Model& model, Layout layout, Geometry& geometry, std::vector<MeshInfo>& meshes);
     // A model whose geometry changes (update_geometry), drawn with `textures`' textures (shared:
     // that model must outlive this one; texture indices are its). Empty until the first update.
     GpuModel(GpuContext& ctx, const GpuModel& textures);
@@ -64,6 +73,7 @@ public:
         int lod = 0;
         int node = -1;         // scene::Mesh::node
         s32 vertex_offset = 0; // added to every index
+        u32 first_vertex = 0;  // its vertices' first in the shared buffer
         u32 index_offset = 0;  // first triangle index in the shared buffer
         u32 line_first = 0, line_count = 0;
         std::vector<scene::Primitive> primitives; // first_index relative to index_offset
@@ -78,6 +88,12 @@ public:
             float radius = 0;
         };
         std::vector<Sphere> primitive_spheres; // parallel to `primitives`
+        // Layout::Joined: its last primitive's indices end where the next mesh's first begin.
+        bool joins(const MeshInfo& next) const {
+            return !primitives.empty() && !next.primitives.empty() && vertex_offset == next.vertex_offset &&
+                   index_offset + primitives.back().first_index + primitives.back().index_count ==
+                       next.index_offset + next.primitives.front().first_index;
+        }
     };
     struct TextureInfo {
         SDL_GPUTexture* texture = nullptr;
@@ -105,6 +121,7 @@ public:
     SDL_GPUBuffer* index_buffer() const { return indices_; }
 
 private:
+    GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry, Layout layout);
     // The constructor's GPU part (deferred on a thread with a DeferredUploads installed).
     void upload(const std::vector<scene::Vertex>& vertices, const std::vector<u32>& indices,
                 const std::vector<scene::Texture>& textures);

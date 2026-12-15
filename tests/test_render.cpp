@@ -773,3 +773,33 @@ TEST(render_item_depth_scale) {
     o.far_clip = 0;
     CHECK(render::item_far(it, o) == 0);
 }
+
+TEST(gpu_model_joined_layout_counts_indices_from_the_first_vertex) {
+    // Two meshes of one triangle each: joined, their indices from the buffer's first vertex and their ranges meeting.
+    scene::Model model;
+    for (int k = 0; k < 2; ++k) {
+        scene::Mesh m;
+        for (int v = 0; v < 3; ++v) {
+            scene::Vertex x{};
+            x.pos[0] = float(k * 10 + v), x.pos[1] = float(v == 2);
+            m.vertices.push_back(x);
+        }
+        m.indices = {0, 1, 2};
+        scene::Primitive p{};
+        p.first_index = 0, p.index_count = 3, p.texture = -1;
+        m.primitives.push_back(p);
+        model.meshes.push_back(m);
+    }
+    GpuModel::Geometry g;
+    std::vector<GpuModel::MeshInfo> meshes;
+    GpuModel::lay_out(model, GpuModel::Layout::Joined, g, meshes);
+    CHECK(meshes.size() == 2 && g.indices.size() == 6 && g.vertices.size() == 6);
+    CHECK(meshes[0].vertex_offset == 0 && meshes[1].vertex_offset == 0 && meshes[1].first_vertex == 3);
+    CHECK(g.indices[3] == 3 && g.indices[5] == 5);
+    CHECK(meshes[0].joins(meshes[1]) && !meshes[1].joins(meshes[0]));
+    CHECK(std::fabs(meshes[1].primitive_spheres[0].center.x - 11.0f) < 1e-5f); // (its own vertices)
+    // As before (each mesh its own base, its wireframe lines after its triangles): no join.
+    GpuModel::lay_out(model, GpuModel::Layout::Wireframe, g, meshes);
+    CHECK(meshes[1].vertex_offset == 3 && meshes[1].first_vertex == 3 && g.indices[meshes[1].index_offset] == 0);
+    CHECK(!meshes[0].joins(meshes[1]));
+}

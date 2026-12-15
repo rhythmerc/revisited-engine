@@ -26,14 +26,18 @@ ModelStats model_stats(const scene::Model& model, int lod) {
 namespace {
 
 // Meshes -> one vertex and one index list, per-mesh draw info; `lines`: wireframe edge lists.
+// `joined`: indices counted from the first vertex (GpuModel::Layout::Joined).
 void assemble(const std::vector<scene::Mesh>& meshes, size_t texture_count, bool lines,
-              std::vector<scene::Vertex>& vertices, std::vector<u32>& indices, std::vector<GpuModel::MeshInfo>& out) {
+              std::vector<scene::Vertex>& vertices, std::vector<u32>& indices, std::vector<GpuModel::MeshInfo>& out,
+              bool joined = false) {
     for (const scene::Mesh& m : meshes) {
         GpuModel::MeshInfo info;
         info.transform = Mat4::from(m.transform);
         info.lod = m.lod;
         info.node = m.node;
-        info.vertex_offset = s32(vertices.size());
+        info.first_vertex = u32(vertices.size());
+        info.vertex_offset = joined ? 0 : s32(vertices.size());
+        const u32 base = joined ? info.first_vertex : 0;
         info.index_offset = u32(indices.size());
         vertices.insert(vertices.end(), m.vertices.begin(), m.vertices.end());
         if (!m.vertices.empty()) {
@@ -59,7 +63,7 @@ void assemble(const std::vector<scene::Mesh>& meshes, size_t texture_count, bool
             for (u32 i = p.first_index; i < tri_end; i += 3) {
                 u32 a = m.indices[i], b = m.indices[i + 1], c = m.indices[i + 2];
                 if (a >= nv || b >= nv || c >= nv) continue;
-                indices.insert(indices.end(), {a, b, c});
+                indices.insert(indices.end(), {base + a, base + b, base + c});
             }
             q.index_count = u32(indices.size()) - info.index_offset - q.first_index;
             if (q.texture >= int(texture_count)) q.texture = -1;
@@ -68,15 +72,15 @@ void assemble(const std::vector<scene::Mesh>& meshes, size_t texture_count, bool
             // Its sphere: the box centre, the farthest vertex.
             const u32* idx = indices.data() + info.index_offset + q.first_index;
             float lo[3], hi[3];
-            for (int k = 0; k < 3; ++k) lo[k] = hi[k] = m.vertices[idx[0]].pos[k];
+            for (int k = 0; k < 3; ++k) lo[k] = hi[k] = m.vertices[idx[0] - base].pos[k];
             for (u32 i = 0; i < q.index_count; ++i)
                 for (int k = 0; k < 3; ++k)
-                    lo[k] = std::min(lo[k], m.vertices[idx[i]].pos[k]), hi[k] = std::max(hi[k], m.vertices[idx[i]].pos[k]);
+                    lo[k] = std::min(lo[k], m.vertices[idx[i] - base].pos[k]), hi[k] = std::max(hi[k], m.vertices[idx[i] - base].pos[k]);
             GpuModel::MeshInfo::Sphere sp;
             sp.center = {(lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f};
             float r2 = 0;
             for (u32 i = 0; i < q.index_count; ++i) {
-                const float* v = m.vertices[idx[i]].pos;
+                const float* v = m.vertices[idx[i] - base].pos;
                 const Vec3 d = Vec3{v[0], v[1], v[2]} - sp.center;
                 r2 = std::max(r2, dot(d, d));
             }
@@ -129,11 +133,22 @@ bool ensure_buffer(SDL_GPUDevice* device, SDL_GPUBufferUsageFlags usage, SDL_GPU
 
 } // namespace
 
-GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry)
+void GpuModel::lay_out(const scene::Model& model, Layout layout, Geometry& geometry, std::vector<MeshInfo>& meshes) {
+    geometry = {}, meshes.clear();
+    const bool joined = layout == Layout::Joined;
+    assemble(model.meshes, model.textures.size(), !joined, geometry.vertices, geometry.indices, meshes, joined);
+}
+
+GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, Layout layout) : GpuModel(ctx, model, false, layout) {}
+
+GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry) : GpuModel(ctx, model, keep_geometry, Layout::Wireframe) {}
+
+GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry, Layout layout)
     : ctx_(&ctx), device_(ctx.device()), keep_(keep_geometry) {
     std::vector<scene::Vertex> vertices;
     std::vector<u32> indices;
-    assemble(model.meshes, model.textures.size(), true, vertices, indices, meshes_);
+    const bool joined = layout == Layout::Joined;
+    assemble(model.meshes, model.textures.size(), !joined, vertices, indices, meshes_, joined);
     index_nodes();
     vertex_count_ = vertices.size();
     for (const scene::Texture& t : model.textures) {
