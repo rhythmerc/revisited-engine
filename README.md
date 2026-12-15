@@ -11,7 +11,7 @@ the game so that other apps can be built on them:
 | `src/scene` | the model type the renderer draws |
 | `src/render` | SDL GPU (Vulkan, Metal, D3D12) and OpenGL ES 3.0 renderers, cameras, dynamic resolution, gamma |
 | `src/xr` | OpenXR: VR headsets (Meta Quest, PC VR) |
-| `src/net` | UDP sockets, address lookup |
+| `src/net` | UDP sockets, address lookup; links between machines (`node`: reliable and unreliable channels, a keyed MAC on each datagram, round trips and loss, a session clock shared over the links) |
 | `src/audio` | music files (Ogg Vorbis, MP3, FLAC, WAV) and loudness |
 | `src/formats` | PNG, JSON, WAV and MP4 writers |
 | `src/app` | the UI toolkit: text, widgets, button prompts, the touch overlay |
