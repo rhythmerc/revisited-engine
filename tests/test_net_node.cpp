@@ -258,3 +258,65 @@ TEST(net_node_hmac) {
     const u8 want[8] = {0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e};
     CHECK(std::memcmp(mac.data(), want, 8) == 0);
 }
+
+TEST(net_node_public_address_by_stun) {
+    // A STUN server on loopback answering a Binding request with the address it came from (XOR-MAPPED-ADDRESS),
+    // after a datagram of garbage and an answer to another transaction.
+    UdpSocket server;
+    CHECK(server.open(0));
+    Address at;
+    resolve("127.0.0.1", server.local_port(), at);
+    Node n;
+    CHECK(n.open(0, config()));
+    n.ask_public_address(at);
+    CHECK(!n.public_address());
+    bool answered = false;
+    for (int i = 0; i < 2000 && !n.public_address(); ++i, g_t += 1) {
+        n.update();
+        Address from;
+        u8 buf[512];
+        const size_t got = server.recv_from(from, buf, sizeof buf);
+        if (got != 20 || answered) continue;
+        CHECK(buf[0] == 0 && buf[1] == 1 && buf[4] == 0x21 && buf[5] == 0x12 && buf[6] == 0xA4 && buf[7] == 0x42);
+        u8 v4[16];
+        from.ip16(v4);
+        const u16 port = from.port();
+        const auto reply = [&](bool right) {
+            Bytes b{0x01, 0x01, 0x00, 12, 0x21, 0x12, 0xA4, 0x42};
+            for (int k = 0; k < 12; ++k) b.push_back(right ? buf[8 + k] : u8(buf[8 + k] ^ 0xFF));
+            b.insert(b.end(), {0x00, 0x20, 0x00, 8, 0x00, 0x01, u8((port >> 8) ^ 0x21), u8((port & 255) ^ 0x12)});
+            b.insert(b.end(), {u8(v4[12] ^ 0x21), u8(v4[13] ^ 0x12), u8(v4[14] ^ 0xA4), u8(v4[15] ^ 0x42)});
+            server.send_to(from, b);
+        };
+        server.send_to(from, Bytes{1, 2, 3});
+        reply(false);
+        n.update();
+        CHECK(!n.public_address());
+        reply(true);
+        answered = true;
+    }
+    const auto mine = n.public_address();
+    CHECK(mine.has_value());
+    if (mine) {
+        CHECK(mine->port() == n.local_port());
+        CHECK(mine->to_string() == "127.0.0.1:" + std::to_string(n.local_port()));
+    }
+}
+
+TEST(net_node_secret_set_after_open) {
+    // Both opened with a placeholder, then given the lobby's: they link; one left on the placeholder never does.
+    NodeConfig c = config();
+    c.secret = "before";
+    Pair p;
+    p.host.open(0, c), p.guest.open(0, c);
+    p.host.set_secret("lobby-ABC123"), p.guest.set_secret("lobby-ABC123");
+    p.host.set_accepting(true);
+    p.at_guest = p.guest.connect({loopback(p.host)});
+    for (int i = 0; i < 2000 && !p.at_host; ++i) run(p.host, p.guest, 1), p.drain();
+    CHECK(p.at_host != 0);
+    Node other;
+    other.open(0, c);
+    const LinkId l = other.connect({loopback(p.host)});
+    for (int i = 0; i < 1500; ++i) run(p.host, other, 1);
+    CHECK(!other.info(l) || !other.info(l)->open);
+}

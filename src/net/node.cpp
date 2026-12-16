@@ -374,8 +374,68 @@ void Node::add_sample(Link& l, double rtt, double offset) {
     l.rtt = l.rtt <= 0 ? rtt : l.rtt * 0.875 + rtt * 0.125;
 }
 
+// --- STUN (RFC 5389): a Binding request, and its answer's (XOR-)MAPPED-ADDRESS -------------
+
+namespace {
+constexpr u32 kStunCookie = 0x2112A442;
+u16 be16(ByteSpan d, size_t at) { return u16(d[at] << 8 | d[at + 1]); }
+u32 be32(ByteSpan d, size_t at) { return u32(be16(d, at)) << 16 | be16(d, at + 2); }
+bool same_peer(const Address& a, const Address& b) {
+    u8 x[16], y[16];
+    a.ip16(x), b.ip16(y);
+    return a.port() == b.port() && std::memcmp(x, y, 16) == 0;
+}
+} // namespace
+
+void Node::ask_public_address(const Address& server, double for_ms) {
+    std::lock_guard lock(mu_);
+    stun_.server = server;
+    for (u8& b : stun_.transaction) b = u8(rng_());
+    stun_.next = 0, stun_.until = now() + for_ms;
+    public_.reset();
+}
+
+void Node::set_secret(const std::string& secret) {
+    std::lock_guard lock(mu_);
+    config_.secret = secret;
+    hello_key_ = derive("revisited-net hello", config_.secret);
+}
+
+std::optional<Address> Node::public_address() const {
+    std::lock_guard lock(mu_);
+    return public_;
+}
+
+bool Node::on_stun(const Address& from, ByteSpan d) {
+    if (!stun_.server.valid() || !same_peer(from, stun_.server) || d.size() < 20 || be32(d, 4) != kStunCookie) return false;
+    if (be16(d, 0) != 0x0101 || std::memcmp(d.data() + 8, stun_.transaction.data(), 12) != 0) return true;
+    const size_t end = std::min(d.size(), size_t(20) + be16(d, 2));
+    for (size_t at = 20; at + 4 <= end;) {
+        const u16 type = be16(d, at), length = be16(d, at + 2);
+        const size_t v = at + 4;
+        if (v + length > end) break;
+        // (IPv4 only: a dual-stack socket's IPv6 mapping would need the transaction id too)
+        if ((type == 0x0020 || type == 0x0001) && length >= 8 && d[v + 1] == 0x01) {
+            const bool x = type == 0x0020;
+            const u16 port = u16(be16(d, v + 2) ^ (x ? kStunCookie >> 16 : 0));
+            const u32 ip = be32(d, v + 4) ^ (x ? kStunCookie : 0);
+            const std::string text = std::to_string(ip >> 24) + "." + std::to_string(ip >> 16 & 255) + "." +
+                                     std::to_string(ip >> 8 & 255) + "." + std::to_string(ip & 255);
+            Address a;
+            if (resolve(text, port, a)) {
+                public_ = a;
+                stun_.until = 0;
+                if (x) break; // (XOR-MAPPED-ADDRESS over MAPPED-ADDRESS)
+            }
+        }
+        at = v + ((length + 3) & ~size_t(3));
+    }
+    return true;
+}
+
 void Node::receive(const Address& from, ByteSpan d, double t) {
     try {
+        if (on_stun(from, d)) return;
         if (d.size() < kHeader) return;
         Cursor c{d};
         if (c.u32_() != config_.magic) return;
@@ -647,6 +707,12 @@ void Node::update() {
         for (const Address& a : p.to) send_raw(a, b, t);
     }
     std::erase_if(punching_, [t](const Punching& p) { return t > p.until; });
+    if (stun_.server.valid() && t < stun_.until && t >= stun_.next) {
+        stun_.next = t + kHelloEvery;
+        Bytes b{0x00, 0x01, 0x00, 0x00, u8(kStunCookie >> 24), u8(kStunCookie >> 16), u8(kStunCookie >> 8), u8(kStunCookie)};
+        b.insert(b.end(), stun_.transaction.begin(), stun_.transaction.end());
+        send_raw(stun_.server, std::move(b), t);
+    }
     for (auto& [id, l] : links_) flush(l, t);
     for (auto it = links_.begin(); it != links_.end();) {
         if (!it->second.open && !it->second.connecting) {

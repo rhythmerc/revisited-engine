@@ -37,6 +37,10 @@
 //   Bye     (nothing)                                                           MAC (link key)
 //   Refuse  u8 reason (1: another protocol), u16 the refuser's protocol         MAC (hello key)
 //   Punch   (nothing; no MAC: it only opens a NAT mapping and is ignored)
+// Its public address: ask_public_address() sends a STUN Binding request (RFC 5389) from the
+// node's own socket, so the answer is the mapping the node's NAT gives its links, the address
+// to hand peers (with its LAN addresses) as candidates. A STUN answer from that server is the
+// only datagram without our magic that is read.
 // A datagram with another magic is not ours and is dropped; so is one whose MAC fails. A Hello
 // with another protocol gets Refuse. A Data datagram from a new address with a good MAC moves
 // the link there (a NAT that changed its mapping).
@@ -134,6 +138,9 @@ public:
     bool is_open() const;
     u16 local_port() const;
 
+    // The session's secret from now on (a lobby's, learned after the node opened): links opened
+    // before keep the keys they have.
+    void set_secret(const std::string& secret);
     // A peer's hello opens a link (a host). Off by default.
     void set_accepting(bool accepting);
     // Starts a link to a peer at one of `candidates`; `token` travels in the hello (an app's
@@ -141,6 +148,10 @@ public:
     LinkId connect(const std::vector<Address>& candidates, u32 token = 0);
     // Opens our NAT towards a peer that will connect to us from one of `candidates`.
     void punch(const std::vector<Address>& candidates);
+    // Our address as `server` (a STUN server) sees it, asked from our socket every 250 ms until
+    // it answers, for up to `for_ms`. public_address() has it from then on (none until).
+    void ask_public_address(const Address& server, double for_ms = 3000);
+    std::optional<Address> public_address() const;
     // Ends a link: Bye to the peer (sent three times), no event here.
     void disconnect(LinkId link);
 
@@ -241,6 +252,13 @@ private:
         double until = 0, next = 0;
     };
     std::vector<Punching> punching_;
+    struct Stun {
+        Address server;
+        std::array<u8, 12> transaction{};
+        double until = 0, next = 0;
+    } stun_;
+    std::optional<Address> public_;
+    bool on_stun(const Address& from, ByteSpan d);
     std::deque<Delayed> delayed_;
     std::mt19937 rng_{1};
     std::mt19937 sim_rng_{1};
