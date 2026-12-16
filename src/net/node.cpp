@@ -194,6 +194,16 @@ LinkId Node::connect(const std::vector<Address>& candidates, u32 token) {
     return id;
 }
 
+bool Node::add_candidates(LinkId link, const std::vector<Address>& candidates) {
+    std::lock_guard lock(mu_);
+    Link* l = find(link);
+    if (!l || !l->connecting) return false;
+    for (const Address& a : candidates)
+        if (std::find(l->candidates.begin(), l->candidates.end(), a) == l->candidates.end()) l->candidates.push_back(a);
+    l->next_hello = now(); // (at once)
+    return true;
+}
+
 void Node::punch(const std::vector<Address>& candidates) {
     std::lock_guard lock(mu_);
     double t = now();

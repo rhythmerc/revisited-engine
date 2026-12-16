@@ -146,6 +146,9 @@ public:
     // Starts a link to a peer at one of `candidates`; `token` travels in the hello (an app's
     // seat or ticket). The link opens with Connected, or fails with Lost or Refused.
     LinkId connect(const std::vector<Address>& candidates, u32 token = 0);
+    // More addresses for a link still connecting (a relay's, once the first went unanswered a
+    // while): its hellos go to them too. False when there is no such link connecting.
+    bool add_candidates(LinkId link, const std::vector<Address>& candidates);
     // Opens our NAT towards a peer that will connect to us from one of `candidates`.
     void punch(const std::vector<Address>& candidates);
     // Our address as `server` (a STUN server) sees it, asked from our socket every 250 ms until

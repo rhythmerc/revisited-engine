@@ -320,3 +320,19 @@ TEST(net_node_secret_set_after_open) {
     for (int i = 0; i < 1500; ++i) run(p.host, other, 1);
     CHECK(!other.info(l) || !other.info(l)->open);
 }
+
+TEST(net_node_candidates_added_while_connecting) {
+    // A connect to an address no one answers, then the right one added: it links there.
+    Node host, guest;
+    CHECK(host.open(0, config()) && guest.open(0, config()));
+    host.set_accepting(true);
+    Address nowhere;
+    resolve("127.0.0.1", 9, nowhere); // (discard: nothing answers)
+    const LinkId l = guest.connect({nowhere});
+    run(host, guest, 600);
+    CHECK(guest.info(l) && guest.info(l)->connecting);
+    CHECK(guest.add_candidates(l, {loopback(host)}));
+    for (int i = 0; i < 2000 && !(guest.info(l) && guest.info(l)->open); ++i) run(host, guest, 1);
+    CHECK(guest.info(l) && guest.info(l)->open);
+    CHECK(!guest.add_candidates(l, {nowhere})); // (open: no more)
+}
