@@ -40,6 +40,7 @@ const char* const kOptionalExtensions[] = {
     kFoveationVulkan,
     XR_FB_SPACE_WARP_EXTENSION_NAME,
     XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME,
+    XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME,
     XR_META_PERFORMANCE_METRICS_EXTENSION_NAME,
 #ifdef XR_META_recommended_layer_resolution
     XR_META_RECOMMENDED_LAYER_RESOLUTION_EXTENSION_NAME,
@@ -632,6 +633,7 @@ std::unique_ptr<Session> Session::create(SDL_GPUDevice* device, SDL_Renderer* re
         x.space_warp = x.space_warp || e == XR_FB_SPACE_WARP_EXTENSION_NAME;
         x.metrics = x.metrics || e == XR_META_PERFORMANCE_METRICS_EXTENSION_NAME;
         x.layer_settings = x.layer_settings || e == XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME;
+        x.color_scale = x.color_scale || e == XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME;
 #ifdef XR_FB_haptic_pcm
         x.haptic_pcm = x.haptic_pcm || e == XR_FB_HAPTIC_PCM_EXTENSION_NAME;
 #endif
@@ -761,6 +763,11 @@ Session::~Session() {
     if (x.pointer_picture) SDL_DestroyTexture(x.pointer_picture);
     x.release_chain(x.quad);
     x.release_chain(x.pointer);
+    for (Impl::Picture& p : x.pictures) {
+        if (p.texture) SDL_DestroyTexture(p.texture);
+        x.release_chain(p.chain);
+    }
+    x.pictures.clear();
     x.release_chain(x.eye_array);
     x.release_chain(x.motion);
     x.release_chain(x.warp_depth);
@@ -1095,9 +1102,33 @@ void Session::show_pointer(const render::Vec3& from, const render::Vec3& to, boo
     beam_on_ = true, beam_dot_ = dot, beam_from_ = from, beam_to_ = to;
 }
 
+int Session::add_picture(const void* rgba, int w, int h) {
+    Impl& x = *impl_;
+    if (!rgba || w <= 0 || h <= 0) return -1;
+    Impl::Picture p;
+    p.texture = SDL_CreateTexture(x.renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!p.texture || !SDL_UpdateTexture(p.texture, nullptr, rgba, w * 4) || !x.make_chain(p.chain, w, h)) {
+        LOG_WARN("VR: no picture %dx%d: %s", w, h, SDL_GetError());
+        if (p.texture) SDL_DestroyTexture(p.texture);
+        x.release_chain(p.chain);
+        return -1;
+    }
+    x.pictures.push_back(p);
+    return int(x.pictures.size()) - 1;
+}
+
+void Session::show_picture(int id, const Pose& pose, float width, float alpha) {
+    Impl& x = *impl_;
+    if (id < 0 || size_t(id) >= x.pictures.size() || width <= 0 || alpha <= 0.004f) return;
+    if (x.shown_pictures.size() >= size_t(kMostPictures)) return;
+    x.shown_pictures.push_back({id, pose, width, std::min(alpha, 1.0f)});
+}
+
 void Session::end_frame() {
     Impl& x = *impl_;
     const bool beam = std::exchange(beam_on_, false);
+    std::vector<Impl::ShownPicture> shown;
+    shown.swap(x.shown_pictures);
     if (!x.frame_open) return;
     x.frame_open = false;
     Uint64 t0 = SDL_GetTicksNS(), t1 = t0, t2 = t0;
@@ -1125,7 +1156,9 @@ void Session::end_frame() {
     auto quad = xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
     XrCompositionLayerQuad pointer[2] = {xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD),
                                          xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD)};
-    const XrCompositionLayerBaseHeader* layers[4] = {};
+    std::array<XrCompositionLayerQuad, kMostPictures> pictures = quad_layers<kMostPictures>();
+    std::array<XrCompositionLayerColorScaleBiasKHR, kMostPictures> fades{};
+    const XrCompositionLayerBaseHeader* layers[4 + kMostPictures] = {};
     u32 layer_count = 0;
 
     if (x.frame.shouldRender) {
@@ -1135,6 +1168,10 @@ void Session::end_frame() {
         if (stereo && !array)
             for (int i = 0; i < 2; ++i) jobs.push_back({&x.eyes[i], eyes_[i].canvas});
         if (beam && !x.pointer_drawn) jobs.push_back({&x.pointer, x.pointer_picture}); // once: it stays its chain's latest image
+        if (stereo)
+            for (const Impl::ShownPicture& sp : shown)
+                if (Impl::Picture& p = x.pictures[size_t(sp.id)]; !p.drawn && std::none_of(jobs.begin(), jobs.end(), [&](auto& j) { return j.first == &p.chain; }))
+                    jobs.push_back({&p.chain, p.texture});
         for (auto& [c, tex] : jobs) {
             auto ai = xr_init<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
             if (!x.check(x.xrAcquireSwapchainImage(c->handle, &ai, &c->acquired), "xrAcquireSwapchainImage")) continue;
@@ -1163,7 +1200,8 @@ void Session::end_frame() {
                 SDL_GPUTextureSamplerBinding b{src, x.present_sampler};
                 SDL_BindGPUFragmentSamplers(pass, 0, &b, 1);
                 // The HUD panel (stereo frames) is premultiplied over the eyes; the screen is opaque.
-                const float mode[4] = {(c == &x.quad && stereo) || c == &x.pointer ? 1.0f : 0.0f, x.srgb ? 0.0f : 1.0f, 0, 0};
+                const float mode[4] = {(c == &x.quad && stereo) || c != &x.quad && c != &x.eyes[0] && c != &x.eyes[1] ? 1.0f : 0.0f,
+                                       x.srgb ? 0.0f : 1.0f, 0, 0};
                 SDL_PushGPUFragmentUniformData(cmd, 0, mode, sizeof(mode));
                 SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 SDL_EndGPURenderPass(pass);
@@ -1174,11 +1212,14 @@ void Session::end_frame() {
         t2 = SDL_GetTicksNS();
         bool ok = true;
         for (auto& [c, tex] : jobs) {
+            const bool picture = c != &x.quad && c != &x.eyes[0] && c != &x.eyes[1] && c != &x.pointer;
             if (!c->held) {
-                if (c != &x.pointer) ok = false;
+                if (c != &x.pointer && !picture) ok = false;
                 continue;
             }
             if (c == &x.pointer) x.pointer_drawn = cmd != nullptr;
+            for (Impl::Picture& p : x.pictures)
+                if (c == &p.chain) p.drawn = cmd != nullptr;
             auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
             x.xrReleaseSwapchainImage(c->handle, &ri);
             c->held = false;
@@ -1255,6 +1296,27 @@ void Session::end_frame() {
                     layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&l);
                 }
             }
+            // The pictures shown, in the eyes' frames only.
+            for (size_t i = 0; stereo && i < shown.size(); ++i) {
+                const Impl::ShownPicture& sp = shown[i];
+                const Impl::Picture& p = x.pictures[size_t(sp.id)];
+                if (!p.drawn) continue;
+                XrCompositionLayerQuad& l = pictures[i];
+                l.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                l.space = x.local;
+                l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                l.subImage = {p.chain.handle, {{0, 0}, {p.chain.w, p.chain.h}}, 0};
+                l.pose = {{sp.pose.qx, sp.pose.qy, sp.pose.qz, sp.pose.qw}, {sp.pose.pos.x, sp.pose.pos.y, sp.pose.pos.z}};
+                l.size = {sp.width, sp.width * float(p.chain.h) / float(p.chain.w)};
+                if (x.color_scale && sp.alpha < 1) {
+                    // Premultiplied: every channel scaled fades it.
+                    fades[i] = xr_init<XrCompositionLayerColorScaleBiasKHR>(XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR);
+                    fades[i].colorScale = {sp.alpha, sp.alpha, sp.alpha, sp.alpha};
+                    fades[i].colorBias = {0, 0, 0, 0};
+                    l.next = &fades[i];
+                }
+                layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&l);
+            }
         }
     } else if (x.mirror) { // the headset isn't showing the game: the window still does
         if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(x.device)) {
@@ -1315,8 +1377,11 @@ void Session::end_frame() {
                 if (p.next) r.settings = *reinterpret_cast<const XrCompositionLayerSettingsFB*>(p.next), r.settings.next = nullptr,
                             r.proj.next = &r.settings;
                 r.layers[r.count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&r.proj);
-            } else if (layers[i]->type == XR_TYPE_COMPOSITION_LAYER_QUAD && quads < 3) {
-                r.quads[quads] = *reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
+            } else if (layers[i]->type == XR_TYPE_COMPOSITION_LAYER_QUAD && quads < u32(Impl::Repeat::kQuads)) {
+                const auto& q = *reinterpret_cast<const XrCompositionLayerQuad*>(layers[i]);
+                r.quads[quads] = q;
+                if (q.next) r.fades[quads] = *reinterpret_cast<const XrCompositionLayerColorScaleBiasKHR*>(q.next),
+                            r.fades[quads].next = nullptr, r.quads[quads].next = &r.fades[quads];
                 r.layers[r.count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&r.quads[quads++]);
             }
         }

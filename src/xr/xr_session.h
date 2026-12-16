@@ -285,6 +285,17 @@ public:
     // A controller's aim this frame (`hand` 0 left, 1 right), in the seated space: the way it points is its -z. False
     // while it is not tracked.
     bool aim(int hand, Pose& pose) const;
+    // How far a controller's grip is squeezed this frame (`hand` 0 left, 1 right), 0..1.
+    float grip(int hand) const;
+    // Pictures shown in space, each a layer of its own over the eyes as the pointer's beam is (nothing covers it, space warp
+    // never bends it): made once from `rgba`, w x h premultiplied RGBA bytes (SDL_PIXELFORMAT_ABGR8888). Its number, or -1.
+    int add_picture(const void* rgba, int w, int h);
+    // This frame shows picture `id` in stereo frames (before end_frame, each frame it shows): `width` m wide and as high as
+    // its picture is for that, its middle at `pose.pos` in the seated space, turned by `pose`'s rotation (its picture faces
+    // its +z), faded by `alpha` (0..1; a runtime without XR_KHR_composition_layer_color_scale_bias shows it whole). The
+    // first kMostPictures shown a frame.
+    static constexpr int kMostPictures = 6;
+    void show_picture(int id, const Pose& pose, float width, float alpha = 1);
     // Settings::wheel: both grips hold the steering wheel this frame. The pad's left stick x then reads its turn, -1..1
     // of half `wheel_degrees` (the hands' roll, no dead zone): an app that filters a stick's steering takes it as is.
     bool wheel_held() const;

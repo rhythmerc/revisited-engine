@@ -39,6 +39,14 @@ T xr_init(XrStructureType type) {
     X(xrGetActionStateBoolean) X(xrGetActionStateFloat) X(xrGetActionStateVector2f) X(xrGetActionStatePose)   \
     X(xrCreateActionSpace) X(xrApplyHapticFeedback) X(xrStopHapticFeedback)
 
+// N quad layers, each with its type set.
+template <size_t N>
+std::array<XrCompositionLayerQuad, N> quad_layers() {
+    std::array<XrCompositionLayerQuad, N> q;
+    q.fill(xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD));
+    return q;
+}
+
 struct Chain {
     XrSwapchain handle = XR_NULL_HANDLE;
     SDL_GPUTexture** images = nullptr; // indexed by xrAcquireSwapchainImage
@@ -157,6 +165,20 @@ struct Session::Impl {
     SDL_Texture* pointer_picture = nullptr; // until it is drawn
     bool pointer_drawn = false, pointer_failed = false;
     Chain eye_array; // Session::eye_array: both eyes, made on first use
+    // Session::add_picture's, each drawn into its chain once (it stays the chain's latest image).
+    struct Picture {
+        Chain chain;
+        SDL_Texture* texture = nullptr;
+        bool drawn = false;
+    };
+    std::vector<Picture> pictures;
+    struct ShownPicture {
+        int id = 0;
+        Pose pose;
+        float width = 0, alpha = 1;
+    };
+    std::vector<ShownPicture> shown_pictures; // this frame's (Session::show_picture)
+    bool color_scale = false;                 // XR_KHR_composition_layer_color_scale_bias: pictures fade
     int most_w = 0, most_h = 0; // the largest eye image the runtime takes
     bool eye_array_frame = false; // this frame's eye_array image is acquired (held)
     XrFrameState frame = xr_init<XrFrameState>(XR_TYPE_FRAME_STATE);
@@ -168,10 +190,11 @@ struct Session::Impl {
             xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW),
             xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW)};
         XrCompositionLayerSettingsFB settings = xr_init<XrCompositionLayerSettingsFB>(XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB);
-        XrCompositionLayerQuad quads[3] = {xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD),
-                                           xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD),
-                                           xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD)};
-        const XrCompositionLayerBaseHeader* layers[4] = {};
+        static constexpr int kQuads = 3 + Session::kMostPictures;
+        std::array<XrCompositionLayerQuad, kQuads> quads = quad_layers<kQuads>();
+        std::array<XrCompositionLayerColorScaleBiasKHR, kQuads> fades{};
+        const XrCompositionLayerBaseHeader* layers[1 + kQuads] = {};
+
         u32 count = 0;
         bool due = false; // the last frame was drawn: the next is its repeat
     } repeat;

@@ -530,6 +530,8 @@ bool Session::aim(int hand, Pose& pose) const {
 
 bool Session::wheel_held() const { return impl_->input.wheel_held; }
 
+float Session::grip(int hand) const { return hand == 0 || hand == 1 ? impl_->input.squeeze_v[hand] : 0.0f; }
+
 float Session::wheel_turn() const {
     return impl_->input.wheel_held ? impl_->input.wheel_angle * 180.0f / kPi : 0.0f;
 }
