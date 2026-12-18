@@ -234,6 +234,22 @@ public:
     // After each presented frame: SDL has recycled the finished GPU work (see PendingGpuWork).
     void frame_presented();
 
+    // Work an app does in the middle of a long load on the GPU's thread (a loading picture's next frame): meanwhile()
+    // calls it between a model's textures and after it (GpuModel), and where else the app's own loading calls it. While one
+    // is set a model's upload goes in parts of about kUploadPart, so no one of them is long. Not called again from within
+    // itself; empty: none.
+    static constexpr size_t kUploadPart = size_t(16) << 20;
+    void set_meanwhile(std::function<void()> work) { meanwhile_ = std::move(work); }
+    bool has_meanwhile() const { return bool(meanwhile_); }
+    void meanwhile() {
+        if (!meanwhile_ || in_meanwhile_) return;
+        in_meanwhile_ = true;
+        meanwhile_();
+        in_meanwhile_ = false;
+    }
+    // `work`, which touches no GPU: on a thread of its own with meanwhile() called until it is done, or (none set) at once.
+    void do_meanwhile(const std::function<void()>& work);
+
 private:
     GpuContext() = default;
     bool init(SDL_Window* window, const GpuOptions& options);
@@ -307,6 +323,8 @@ private:
         u32 holders;
     };
     std::map<TextureKey, SDL_GPUTexture*> textures_by_key_;
+    std::function<void()> meanwhile_; // set_meanwhile's
+    bool in_meanwhile_ = false;
     std::map<SDL_GPUTexture*, SharedTexture> shared_textures_;
 };
 
@@ -367,6 +385,8 @@ class Uploader {
 public:
     explicit Uploader(SDL_GPUDevice* device);
     SDL_GPUBuffer* buffer(SDL_GPUBufferUsageFlags usage, const void* data, u32 size);
+    // `size` bytes into `buffer` from `at` on (a large buffer filled in parts, each submitted).
+    void buffer_part(SDL_GPUBuffer* buffer, u32 at, const void* data, u32 size);
     // alpha_test (>= 0): mip levels keep the share of texels above it (scene::Texture::alpha_test).
     SDL_GPUTexture* texture_rgba(u32 width, u32 height, const u32* rgba, bool mipmaps, float alpha_test = -1);
     // New texels for a texture made by texture_rgba (same size and mipmaps). cycle: frames
@@ -377,6 +397,7 @@ public:
     // block_bytes'). Null when the device cannot sample the format.
     SDL_GPUTexture* texture_blocks(SDL_GPUTextureFormat format, u32 width, u32 height, u32 levels, const u8* blocks, u64 size);
     bool submit();
+    size_t staged() const { return staging_.size(); } // bytes waiting for submit()
 
 private:
     struct Pending {
@@ -386,6 +407,7 @@ private:
         u32 width, height, level;
         bool cycle;
         bool packed = false; // rows tightly packed (a block format's)
+        u32 at = 0;          // in buffer
     };
     u32 stage(const void* data, u32 size);
     SDL_GPUDevice* device_;

@@ -18,9 +18,11 @@
 #include "scene/model.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #ifdef __ANDROID__
 #include <sys/prctl.h>
 #endif
@@ -887,6 +889,13 @@ void note_gpu_submits(SDL_GPUDevice* device, u32 submits, u64 bytes) {
 
 void GpuContext::frame_presented() { pending_gpu_work().frame_presented(); }
 
+void GpuContext::do_meanwhile(const std::function<void()>& work) {
+    if (!meanwhile_) return work();
+    std::future<void> done = std::async(std::launch::async, work);
+    while (done.wait_for(std::chrono::milliseconds(4)) != std::future_status::ready) meanwhile();
+    done.get();
+}
+
 Uploader::Uploader(SDL_GPUDevice* device) : device_(device) {}
 
 u32 Uploader::stage(const void* data, u32 size) {
@@ -907,6 +916,10 @@ SDL_GPUBuffer* Uploader::buffer(SDL_GPUBufferUsageFlags usage, const void* data,
     if (!b) return nullptr;
     pending_.push_back({b, nullptr, stage(data, size), size, 0, 0, 0, false});
     return b;
+}
+
+void Uploader::buffer_part(SDL_GPUBuffer* buffer, u32 at, const void* data, u32 size) {
+    if (buffer && size) pending_.push_back({buffer, nullptr, stage(data, size), size, 0, 0, 0, false, false, at});
 }
 
 SDL_Texture* wrap_texture(SDL_Renderer* renderer, SDL_GPUTexture* texture, int w, int h, SDL_TextureAccess access) {
@@ -1118,7 +1131,7 @@ bool Uploader::submit() {
             for (const Pending& p : pending_) {
                 if (p.buffer) {
                     SDL_GPUTransferBufferLocation src{t, p.offset};
-                    SDL_GPUBufferRegion dst{p.buffer, 0, p.size};
+                    SDL_GPUBufferRegion dst{p.buffer, p.at, p.size};
                     SDL_UploadToGPUBuffer(copy, &src, &dst, false);
                 } else {
                     SDL_GPUTextureTransferInfo src{};

@@ -148,7 +148,7 @@ GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometr
     std::vector<scene::Vertex> vertices;
     std::vector<u32> indices;
     const bool joined = layout == Layout::Joined;
-    assemble(model.meshes, model.textures.size(), !joined, vertices, indices, meshes_, joined);
+    ctx.do_meanwhile([&] { assemble(model.meshes, model.textures.size(), !joined, vertices, indices, meshes_, joined); });
     index_nodes();
     vertex_count_ = vertices.size();
     for (const scene::Texture& t : model.textures) {
@@ -178,8 +178,21 @@ void GpuModel::upload(const std::vector<scene::Vertex>& vertices, const std::vec
                       const std::vector<scene::Texture>& textures) {
     Uploader up(device_);
     if (!vertices.empty() && !indices.empty()) {
-        vertices_ = up.buffer(SDL_GPU_BUFFERUSAGE_VERTEX, vertices.data(), u32(vertices.size() * sizeof(scene::Vertex)));
-        indices_ = up.buffer(SDL_GPU_BUFFERUSAGE_INDEX, indices.data(), u32(indices.size() * sizeof(u32)));
+        const auto buffer = [&](SDL_GPUBufferUsageFlags usage, const void* data, u32 size) {
+            if (!ctx_->has_meanwhile() || size <= GpuContext::kUploadPart) return up.buffer(usage, data, size);
+            SDL_GPUBufferCreateInfo bi{}; // (in parts, a loading picture's frames between)
+            bi.usage = usage;
+            bi.size = size;
+            SDL_GPUBuffer* b = SDL_CreateGPUBuffer(device_, &bi);
+            for (u32 at = 0; b && at < size; at += u32(GpuContext::kUploadPart)) {
+                up.buffer_part(b, at, static_cast<const u8*>(data) + at, std::min(size - at, u32(GpuContext::kUploadPart)));
+                if (!up.submit()) LOG_WARN("Model upload failed: %s", SDL_GetError());
+                ctx_->meanwhile();
+            }
+            return b;
+        };
+        vertices_ = buffer(SDL_GPU_BUFFERUSAGE_VERTEX, vertices.data(), u32(vertices.size() * sizeof(scene::Vertex)));
+        indices_ = buffer(SDL_GPU_BUFFERUSAGE_INDEX, indices.data(), u32(indices.size() * sizeof(u32)));
     }
     for (size_t k = 0; k < textures.size(); ++k) {
         const scene::Texture& t = textures[k];
@@ -199,8 +212,13 @@ void GpuModel::upload(const std::vector<scene::Vertex>& vertices, const std::vec
             textures_[k].width = t.width, textures_[k].height = t.height;
         }
         if (!textures_[k].texture) LOG_WARN("Texture '%s' (%ux%u) not uploaded", t.name.c_str(), t.width, t.height);
+        if (ctx_->has_meanwhile()) { // (a loading picture's frames between)
+            if (up.staged() >= GpuContext::kUploadPart && !up.submit()) LOG_WARN("Model upload failed: %s", SDL_GetError());
+            ctx_->meanwhile();
+        }
     }
     if (!up.submit()) LOG_WARN("Model upload failed: %s", SDL_GetError());
+    ctx_->meanwhile();
 }
 
 // Each upload goes through staging_ (grown when too small), at 16-byte aligned offsets, into its
