@@ -185,6 +185,9 @@ public:
     // SDL_UseGPURenderPassArea). Not with foveation, whose density maps are the whole image's. Before end_frame, each frame.
     // While it is set the runtime is told that the resolution follows the load (XR_META_recommended_layer_resolution).
     void set_eye_array_area(int width, int height);
+    // With it, the size the eyes are drawn at when the app enlarges them into that area itself (temporal upscaling; 0: the
+    // area's own): what the runtime is told. What is shown is the same.
+    void set_drawn_size(int width, int height);
     int most_eye_width() const; // the runtime's largest
     int most_eye_height() const;
     // What the runtime measured last (XR_META_performance_metrics; below 0: unknown): the app's GPU time a frame and the
@@ -320,6 +323,7 @@ private:
     bool stereo_ = false;
     int eye_array_w_ = 0, eye_array_h_ = 0; // set_eye_array_size's (0: eye(0)'s)
     int eye_area_w_ = 0, eye_area_h_ = 0;   // set_eye_array_area's this frame (0: all of it)
+    int drawn_w_ = 0, drawn_h_ = 0;         // set_drawn_size's (0: the area's)
     bool hud_panel_ = false; // the last frame showed the canvas as the race's HUD panel (not the screen)
     bool pointer_on_ = false, pointer_pressed_ = false;
     float pointer_u_ = 0, pointer_v_ = 0;

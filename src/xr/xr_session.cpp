@@ -898,6 +898,7 @@ void Session::set_eye_array_size(int width, int height) {
 }
 
 void Session::set_eye_array_area(int width, int height) { eye_area_w_ = std::max(width, 0), eye_area_h_ = std::max(height, 0); }
+void Session::set_drawn_size(int width, int height) { drawn_w_ = std::max(width, 0), drawn_h_ = std::max(height, 0); }
 
 SDL_GPUTexture* Session::eye_array() {
     Impl& x = *impl_;
@@ -987,6 +988,20 @@ void Session::poll() {
         case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB: {
             const auto& e = *reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(&ev);
             x.rate = e.toDisplayRefreshRate;
+            break;
+        }
+        case XR_TYPE_EVENT_DATA_PERF_SETTINGS_EXT: {
+            // The headset short of cooling or power, or over it: what it then withholds (a GPU's highest clocks) shows as
+            // slower frames.
+            const auto& e = *reinterpret_cast<const XrEventDataPerfSettingsEXT*>(&ev);
+            const auto level = [](XrPerfSettingsNotificationLevelEXT l) {
+                return l >= XR_PERF_SETTINGS_NOTIF_LEVEL_IMPAIRED_EXT ? "impaired" : l >= XR_PERF_SETTINGS_NOTIF_LEVEL_WARNING_EXT ? "warning" : "normal";
+            };
+            LOG_INFO("VR: the headset's %s, %s: %s to %s", e.domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT ? "GPU" : "CPU",
+                     e.subDomain == XR_PERF_SETTINGS_SUB_DOMAIN_THERMAL_EXT       ? "thermal"
+                     : e.subDomain == XR_PERF_SETTINGS_SUB_DOMAIN_RENDERING_EXT   ? "rendering"
+                                                                                  : "compositing",
+                     level(e.fromLevel), level(e.toLevel));
             break;
         }
         default:
@@ -1330,7 +1345,16 @@ void Session::end_frame() {
     // to know before it gives the GPU its highest levels. (The answer is not used: the app has its own measure.)
     if (stereo && layer_count > 0 && eye_area_w_ > 0 && x.xrGetRecommendedLayerResolutionMETA) {
         auto ri = xr_init<XrRecommendedLayerResolutionGetInfoMETA>(XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_GET_INFO_META);
-        ri.layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+        // The layer as drawn, not as enlarged: one submitted at one size however small it is drawn is no changing resolution.
+        XrCompositionLayerProjection drawn = proj;
+        XrCompositionLayerProjectionView drawn_views[2] = {pv[0], pv[1]};
+        if (drawn_w_ > 0 && drawn_h_ > 0)
+            for (XrCompositionLayerProjectionView& v : drawn_views) {
+                XrExtent2Di& e = v.subImage.imageRect.extent;
+                e = {std::min(e.width, drawn_w_), std::min(e.height, drawn_h_)}, v.next = nullptr;
+            }
+        drawn.views = drawn_views;
+        ri.layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&drawn);
         ri.predictedDisplayTime = x.frame.predictedDisplayTime;
         auto rr = xr_init<XrRecommendedLayerResolutionMETA>(XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_META);
         const XrResult asked = x.xrGetRecommendedLayerResolutionMETA(x.session, &ri, &rr);
