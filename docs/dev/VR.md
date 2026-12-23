@@ -151,6 +151,10 @@ compositor's GPU time a frame and the share of the time the GPU is busy; below 0
 second: for a log, or a check. A frame's own time comes from `SDL_TimeGPUCommandBuffer` and `SDL_GetGPUCommandBufferTime`
 (`cmake/patches/sdl-main-gpu-timing.patch`), a frame or two after it was submitted.
 
+**Pipelines kept between runs.** With `GpuOptions::pipeline_cache`, a file, the Vulkan device builds its pipelines through a cache
+read from it and written back once none has been made for 2 s (`cmake/patches/sdl-main-gpu-pipeline-cache.patch`). A file from
+another GPU or driver is not used.
+
 **Colour.** GT3's colours are display-referred (8-bit sRGB values blended in that
 space, as the PS2 does). The headset composites sRGB swapchains in linear light,
 so the present pass writes each canvas pixel sRGB-decoded and the image's sRGB

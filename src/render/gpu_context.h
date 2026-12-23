@@ -116,8 +116,8 @@ struct GpuOptions {
     bool xr = false;
     std::string xr_runtime = "auto"; // [vr] runtime (xr::Session::DeviceRequest::runtime)
     bool xr_multiview = false;       // the headset's device with multiview (DeviceRequest::multiview), when the GPU has it
-    // A file the Vulkan device keeps the pipelines it built in, for the next start (the Android
-    // build's SDL: android/sdl-pipeline-cache.patch; other builds' SDL ignores it). Empty: none.
+    // A file the Vulkan device keeps the pipelines it built in, for the next start (the VR
+    // builds' SDL: cmake/patches/sdl-main-gpu-pipeline-cache.patch; other builds' SDL ignores it). Empty: none.
     std::string pipeline_cache;
 };
 
