@@ -120,6 +120,8 @@ public:
         std::shared_ptr<VulkanOptions> vulkan; // (prepare_device's: SDL reads it while creating the device)
     };
     static bool prepare_device(SDL_PropertiesID props, DeviceRequest& req);
+    // The part of it that asks for multiview, for a device without a headset (GpuOptions::multiview).
+    static void ask_multiview(SDL_PropertiesID props, DeviceRequest& req);
     // After SDL_CreateGPUDeviceWithProperties failed with prepare_device's properties: whether to
     // wait a second and try again (desktops, for a while: the runtime has a headset, but its
     // compositor may still be starting, as SteamVR's is just after it starts).

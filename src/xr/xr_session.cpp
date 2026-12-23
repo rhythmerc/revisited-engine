@@ -347,13 +347,15 @@ bool Session::prepare_device(SDL_PropertiesID props, DeviceRequest& req) {
         SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_EXTENSION_NAMES_POINTER, req.names.data());
     }
     req.vulkan.reset();
-    if (req.multiview) {
-        req.vulkan = std::make_shared<VulkanOptions>();
-        req.vulkan->options.vulkan_api_version = (1u << 22) | (1u << 12); // VK_MAKE_API_VERSION(0, 1, 1, 0)
-        req.vulkan->options.feature_list = &req.vulkan->multiview;
-        SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, &req.vulkan->options);
-    }
+    if (req.multiview) ask_multiview(props, req);
     return true;
+}
+
+void Session::ask_multiview(SDL_PropertiesID props, DeviceRequest& req) {
+    req.vulkan = std::make_shared<VulkanOptions>();
+    req.vulkan->options.vulkan_api_version = (1u << 22) | (1u << 12); // VK_MAKE_API_VERSION(0, 1, 1, 0)
+    req.vulkan->options.feature_list = &req.vulkan->multiview;
+    SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, &req.vulkan->options);
 }
 
 bool Session::Impl::check(XrResult r, const char* what) const {

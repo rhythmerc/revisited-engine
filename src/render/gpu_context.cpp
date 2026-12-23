@@ -103,6 +103,9 @@ bool GpuContext::open_sdl_gpu(SDL_Window* window, const GpuOptions& options) {
         SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, aniso);
         if (!options.pipeline_cache.empty())
             SDL_SetStringProperty(props, "SDL.gpu.device.create.vulkan.pipeline_cache_file", options.pipeline_cache.c_str());
+#if GT3R_XR
+        if (options.multiview) xr::Session::ask_multiview(props, xr_request_);
+#endif
         device_ = SDL_CreateGPUDeviceWithProperties(props);
         SDL_DestroyProperties(props);
         if (device_) {
