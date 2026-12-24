@@ -29,6 +29,7 @@ SDL_GPUTexture* gpu_texture(SDL_Texture* t) {
 
 // Optional instance extensions, used when the runtime has them.
 const char kFrameControllers[] = "XR_VALVE_frame_controller_interaction"; // (newer than our headers)
+const char kAndroidSurface[] = "XR_KHR_android_surface_swapchain"; // (openxr_platform.h's)
 const char kFoveationVulkan[] = "XR_FB_foveation_vulkan"; // (openxr_platform.h's, with Vulkan's headers)
 const char* const kOptionalExtensions[] = {
     XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,
@@ -38,6 +39,9 @@ const char* const kOptionalExtensions[] = {
     XR_FB_FOVEATION_EXTENSION_NAME,
     XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME,
     kFoveationVulkan,
+#ifdef SDL_PLATFORM_ANDROID
+    kAndroidSurface,
+#endif
     XR_FB_SPACE_WARP_EXTENSION_NAME,
     XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME,
     XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME,
@@ -387,6 +391,7 @@ bool Session::Impl::load_functions() {
 #ifdef XR_META_recommended_layer_resolution
     opt("xrGetRecommendedLayerResolutionMETA", xrGetRecommendedLayerResolutionMETA);
 #endif
+    opt("xrCreateSwapchainAndroidSurfaceKHR", xrCreateSwapchainAndroidSurfaceKHR);
     opt("xrEnumeratePerformanceMetricsCounterPathsMETA", xrEnumeratePerformanceMetricsCounterPathsMETA);
     opt("xrSetPerformanceMetricsStateMETA", xrSetPerformanceMetricsStateMETA);
     opt("xrQueryPerformanceMetricsCounterMETA", xrQueryPerformanceMetricsCounterMETA);
@@ -767,7 +772,7 @@ Session::~Session() {
     x.release_chain(x.pointer);
     for (Impl::Picture& p : x.pictures) {
         if (p.texture) SDL_DestroyTexture(p.texture);
-        x.release_chain(p.chain);
+        if (!p.surface) x.release_chain(p.chain); // (a surface's goes with the session)
     }
     x.pictures.clear();
     x.release_chain(x.eye_array);
@@ -1134,6 +1139,20 @@ int Session::add_picture(const void* rgba, int w, int h) {
     return int(x.pictures.size()) - 1;
 }
 
+int Session::add_surface_picture(int w, int h, void** surface) {
+    Impl& x = *impl_;
+    if (!surface || w <= 0 || h <= 0 || !x.xrCreateSwapchainAndroidSurfaceKHR) return -1;
+    auto ci = xr_init<XrSwapchainCreateInfo>(XR_TYPE_SWAPCHAIN_CREATE_INFO); // (format, samples, faces, layers and levels: none, as asked)
+    ci.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.width = u32(w), ci.height = u32(h);
+    Impl::Picture p;
+    if (!x.check(x.xrCreateSwapchainAndroidSurfaceKHR(x.session, &ci, &p.chain.handle, surface), "xrCreateSwapchainAndroidSurfaceKHR")) return -1;
+    p.chain.w = w, p.chain.h = h;
+    p.drawn = p.surface = true;
+    x.pictures.push_back(p);
+    return int(x.pictures.size()) - 1;
+}
+
 void Session::show_picture(int id, const Pose& pose, float width, float alpha) {
     Impl& x = *impl_;
     if (id < 0 || size_t(id) >= x.pictures.size() || width <= 0 || alpha <= 0.004f) return;
@@ -1177,6 +1196,29 @@ void Session::end_frame() {
     std::array<XrCompositionLayerColorScaleBiasKHR, kMostPictures> fades{};
     const XrCompositionLayerBaseHeader* layers[4 + kMostPictures] = {};
     u32 layer_count = 0;
+    // The pictures shown, in the eyes' frames only: those others draw under the panel, the rest over it.
+    auto show_pictures = [&](bool surfaces) {
+        for (size_t i = 0; stereo && i < shown.size(); ++i) {
+            const Impl::ShownPicture& sp = shown[i];
+            const Impl::Picture& p = x.pictures[size_t(sp.id)];
+            if (!p.drawn || p.surface != surfaces) continue;
+            XrCompositionLayerQuad& l = pictures[i];
+            l.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            l.space = x.local;
+            l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            l.subImage = {p.chain.handle, {{0, 0}, {p.chain.w, p.chain.h}}, 0};
+            l.pose = {{sp.pose.qx, sp.pose.qy, sp.pose.qz, sp.pose.qw}, {sp.pose.pos.x, sp.pose.pos.y, sp.pose.pos.z}};
+            l.size = {sp.width, sp.width * float(p.chain.h) / float(p.chain.w)};
+            if (x.color_scale && sp.alpha < 1) {
+                // Premultiplied: every channel scaled fades it.
+                fades[i] = xr_init<XrCompositionLayerColorScaleBiasKHR>(XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR);
+                fades[i].colorScale = {sp.alpha, sp.alpha, sp.alpha, sp.alpha};
+                fades[i].colorBias = {0, 0, 0, 0};
+                l.next = &fades[i];
+            }
+            layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&l);
+        }
+    };
 
     if (x.frame.shouldRender) {
         // Acquire the images, copy the canvases in, release them once the copy is submitted.
@@ -1283,6 +1325,7 @@ void Session::end_frame() {
                     proj.next = &layer_settings;
                 }
                 layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+                show_pictures(true);
                 // The HUD: a transparent panel ahead of the seat, tilted to face the eyes.
                 const Settings& st = settings_;
                 float tilt = -std::atan2(st.hud_drop, st.hud_distance);
@@ -1313,27 +1356,7 @@ void Session::end_frame() {
                     layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&l);
                 }
             }
-            // The pictures shown, in the eyes' frames only.
-            for (size_t i = 0; stereo && i < shown.size(); ++i) {
-                const Impl::ShownPicture& sp = shown[i];
-                const Impl::Picture& p = x.pictures[size_t(sp.id)];
-                if (!p.drawn) continue;
-                XrCompositionLayerQuad& l = pictures[i];
-                l.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-                l.space = x.local;
-                l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-                l.subImage = {p.chain.handle, {{0, 0}, {p.chain.w, p.chain.h}}, 0};
-                l.pose = {{sp.pose.qx, sp.pose.qy, sp.pose.qz, sp.pose.qw}, {sp.pose.pos.x, sp.pose.pos.y, sp.pose.pos.z}};
-                l.size = {sp.width, sp.width * float(p.chain.h) / float(p.chain.w)};
-                if (x.color_scale && sp.alpha < 1) {
-                    // Premultiplied: every channel scaled fades it.
-                    fades[i] = xr_init<XrCompositionLayerColorScaleBiasKHR>(XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR);
-                    fades[i].colorScale = {sp.alpha, sp.alpha, sp.alpha, sp.alpha};
-                    fades[i].colorBias = {0, 0, 0, 0};
-                    l.next = &fades[i];
-                }
-                layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&l);
-            }
+            show_pictures(false);
         }
     } else if (x.mirror) { // the headset isn't showing the game: the window still does
         if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(x.device)) {

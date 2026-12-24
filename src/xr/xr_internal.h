@@ -115,6 +115,8 @@ struct Session::Impl {
     PFN_xrGetRecommendedLayerResolutionMETA xrGetRecommendedLayerResolutionMETA = nullptr;
     bool recommended_told = false;
 #endif
+    // XR_KHR_android_surface_swapchain (optional; openxr_platform.h's, with JNI's headers: the surface is a jobject)
+    XrResult (XRAPI_PTR* xrCreateSwapchainAndroidSurfaceKHR)(XrSession, const XrSwapchainCreateInfo*, XrSwapchain*, void**) = nullptr;
     // XR_META_performance_metrics (optional): Session::gpu_load's counters, null paths those the runtime has not
     PFN_xrEnumeratePerformanceMetricsCounterPathsMETA xrEnumeratePerformanceMetricsCounterPathsMETA = nullptr;
     PFN_xrSetPerformanceMetricsStateMETA xrSetPerformanceMetricsStateMETA = nullptr;
@@ -170,6 +172,7 @@ struct Session::Impl {
         Chain chain;
         SDL_Texture* texture = nullptr;
         bool drawn = false;
+        bool surface = false; // Session::add_surface_picture's: drawn by others
     };
     std::vector<Picture> pictures;
     struct ShownPicture {

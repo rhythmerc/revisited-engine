@@ -301,6 +301,10 @@ public:
     // first kMostPictures shown a frame.
     static constexpr int kMostPictures = 6;
     void show_picture(int id, const Pose& pose, float width, float alpha = 1);
+    // A picture others draw (Android, XR_KHR_android_surface_swapchain): `surface` becomes the android.view.Surface (a jobject, the
+    // session's) of w x h, for a video or another API's drawing, premultiplied; what it shows last stays. Shown by show_picture as
+    // any other, but under the canvas's panel. Its number, or -1: the runtime cannot.
+    int add_surface_picture(int w, int h, void** surface);
     // Settings::wheel: both grips hold the steering wheel this frame. The pad's left stick x then reads its turn, -1..1
     // of half `wheel_degrees` (the hands' roll, no dead zone): an app that filters a stick's steering takes it as is.
     bool wheel_held() const;
