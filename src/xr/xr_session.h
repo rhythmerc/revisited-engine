@@ -285,8 +285,9 @@ public:
     bool pointer(float& u, float& v, bool& pressed) const;
     // This frame shows a pointer's beam from `from` to `to` (the seated space), with `dot` a dot at its end: each a layer of its
     // own over the eyes and the panel or the screen, so nothing covers it and space warp never bends it. Before
-    // SDL_RenderPresent, each frame it shows. The color is the first call's.
-    void show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color = {1, 1, 1});
+    // SDL_RenderPresent, each frame it shows. The color is the first call's; `tint` and `alpha` (0..1) are this frame's, over it (a
+    // runtime without XR_KHR_composition_layer_color_scale_bias does not tint, and shows none that is fainter than half).
+    void show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color = {1, 1, 1}, const render::Vec3& tint = {1, 1, 1}, float alpha = 1);
     // A controller's aim this frame (`hand` 0 left, 1 right), in the seated space: the way it points is its -z. False
     // while it is not tracked.
     bool aim(int hand, Pose& pose) const;
@@ -303,9 +304,11 @@ public:
     // This frame shows picture `id` in stereo frames (before end_frame, each frame it shows): `width` m wide and as high as
     // its picture is for that, its middle at `pose.pos` in the seated space, turned by `pose`'s rotation (its picture faces
     // its +z), faded by `alpha` (0..1; a runtime without XR_KHR_composition_layer_color_scale_bias shows it whole). The
-    // first kMostPictures shown a frame.
+    // first kMostPictures shown a frame. `part`: only that much of the picture, `width` then being the part's.
     static constexpr int kMostPictures = 6;
-    void show_picture(int id, const Pose& pose, float width, float alpha = 1);
+    struct PicturePart { int x = 0, y = 0, w = 0, h = 0; }; // pixels (w 0: all of it)
+    void show_picture(int id, const Pose& pose, float width, float alpha, const PicturePart& part);
+    void show_picture(int id, const Pose& pose, float width, float alpha = 1) { show_picture(id, pose, width, alpha, PicturePart{}); }
     // A picture others draw (Android, XR_KHR_android_surface_swapchain): `surface` becomes the android.view.Surface (a jobject, the
     // session's) of w x h, for a video or another API's drawing, premultiplied; what it shows last stays. Shown by show_picture as
     // any other, but under the canvas's panel. Its number, or -1: the runtime cannot.
@@ -344,7 +347,8 @@ private:
     bool a_clicks_ = false, a_held_ = false, a_click_ = false; // a_click_: this A press clicks
     bool recenter_pending_ = false;
     bool beam_on_ = false, beam_dot_ = false; // show_pointer's this frame
-    render::Vec3 beam_from_, beam_to_;
+    render::Vec3 beam_from_, beam_to_, beam_tint_{1, 1, 1};
+    float beam_alpha_ = 1;
 };
 
 } // namespace gt3r::xr

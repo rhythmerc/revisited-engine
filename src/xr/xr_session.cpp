@@ -1107,9 +1107,9 @@ bool Session::begin_frame() {
     return true;
 }
 
-void Session::show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color) {
+void Session::show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color, const render::Vec3& tint, float alpha) {
     Impl& x = *impl_;
-    if (x.pointer_failed) return;
+    if (x.pointer_failed || alpha <= 0.004f || (alpha < 0.5f && !x.color_scale)) return;
     if (!x.pointer.handle) {
         using P = PointerPicture;
         const P p = pointer_picture(color);
@@ -1121,7 +1121,7 @@ void Session::show_pointer(const render::Vec3& from, const render::Vec3& to, boo
             return;
         }
     }
-    beam_on_ = true, beam_dot_ = dot, beam_from_ = from, beam_to_ = to;
+    beam_on_ = true, beam_dot_ = dot, beam_from_ = from, beam_to_ = to, beam_tint_ = tint, beam_alpha_ = std::min(alpha, 1.0f);
 }
 
 int Session::add_picture(const void* rgba, int w, int h) {
@@ -1153,11 +1153,11 @@ int Session::add_surface_picture(int w, int h, void** surface) {
     return int(x.pictures.size()) - 1;
 }
 
-void Session::show_picture(int id, const Pose& pose, float width, float alpha) {
+void Session::show_picture(int id, const Pose& pose, float width, float alpha, const PicturePart& part) {
     Impl& x = *impl_;
     if (id < 0 || size_t(id) >= x.pictures.size() || width <= 0 || alpha <= 0.004f) return;
     if (x.shown_pictures.size() >= size_t(kMostPictures)) return;
-    x.shown_pictures.push_back({id, pose, width, std::min(alpha, 1.0f)});
+    x.shown_pictures.push_back({id, pose, width, std::min(alpha, 1.0f), part});
 }
 
 void Session::end_frame() {
@@ -1194,6 +1194,7 @@ void Session::end_frame() {
                                          xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD)};
     std::array<XrCompositionLayerQuad, kMostPictures> pictures = quad_layers<kMostPictures>();
     std::array<XrCompositionLayerColorScaleBiasKHR, kMostPictures> fades{};
+    XrCompositionLayerColorScaleBiasKHR beam_fade{};
     const XrCompositionLayerBaseHeader* layers[4 + kMostPictures] = {};
     u32 layer_count = 0;
     // The pictures shown, in the eyes' frames only: those others draw under the panel, the rest over it.
@@ -1206,9 +1207,10 @@ void Session::end_frame() {
             l.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             l.space = x.local;
             l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-            l.subImage = {p.chain.handle, {{0, 0}, {p.chain.w, p.chain.h}}, 0};
+            const XrRect2Di part = sp.part.w > 0 && sp.part.h > 0 ? XrRect2Di{{sp.part.x, sp.part.y}, {sp.part.w, sp.part.h}} : XrRect2Di{{0, 0}, {p.chain.w, p.chain.h}};
+            l.subImage = {p.chain.handle, part, 0};
             l.pose = {{sp.pose.qx, sp.pose.qy, sp.pose.qz, sp.pose.qw}, {sp.pose.pos.x, sp.pose.pos.y, sp.pose.pos.z}};
-            l.size = {sp.width, sp.width * float(p.chain.h) / float(p.chain.w)};
+            l.size = {sp.width, sp.width * float(part.extent.height) / float(part.extent.width)};
             if (x.color_scale && sp.alpha < 1) {
                 // Premultiplied: every channel scaled fades it.
                 fades[i] = xr_init<XrCompositionLayerColorScaleBiasKHR>(XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR);
@@ -1353,6 +1355,12 @@ void Session::end_frame() {
                     l.subImage = {x.pointer.handle, parts[i], 0};
                     l.pose = {{t.x, t.y, t.z, t.w}, {quads[i].middle.x, quads[i].middle.y, quads[i].middle.z}};
                     l.size = {quads[i].width, quads[i].height};
+                    if (const render::Vec3& t3 = beam_tint_; x.color_scale && (beam_alpha_ < 1 || t3.x != 1 || t3.y != 1 || t3.z != 1)) {
+                        beam_fade = xr_init<XrCompositionLayerColorScaleBiasKHR>(XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR);
+                        beam_fade.colorScale = {t3.x * beam_alpha_, t3.y * beam_alpha_, t3.z * beam_alpha_, beam_alpha_}; // (premultiplied)
+                        beam_fade.colorBias = {0, 0, 0, 0};
+                        l.next = &beam_fade;
+                    }
                     layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&l);
                 }
             }

@@ -179,6 +179,7 @@ struct Session::Impl {
         int id = 0;
         Pose pose;
         float width = 0, alpha = 1;
+        Session::PicturePart part{};
     };
     std::vector<ShownPicture> shown_pictures; // this frame's (Session::show_picture)
     bool color_scale = false;                 // XR_KHR_composition_layer_color_scale_bias: pictures fade
