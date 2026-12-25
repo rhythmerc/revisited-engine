@@ -290,6 +290,11 @@ public:
     // A controller's aim this frame (`hand` 0 left, 1 right), in the seated space: the way it points is its -z. False
     // while it is not tracked.
     bool aim(int hand, Pose& pose) const;
+    // Where the hand that holds it is (OpenXR's grip pose): the palm's middle; the fingers' roots point along -y, the thumb's
+    // side along -z, x is across the palm (to the right for both hands). False while it is not tracked.
+    bool hand(int hand, Pose& pose) const;
+    // How far a controller's trigger is pulled this frame, 0..1, whatever else it does (a click on the panel, the pad's trigger).
+    float trigger(int hand) const;
     // How far a controller's grip is squeezed this frame (`hand` 0 left, 1 right), 0..1.
     float grip(int hand) const;
     // Pictures shown in space, each a layer of its own over the eyes as the pointer's beam is (nothing covers it, space warp

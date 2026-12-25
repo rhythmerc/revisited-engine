@@ -528,6 +528,14 @@ bool Session::aim(int hand, Pose& pose) const {
     return true;
 }
 
+bool Session::hand(int hand, Pose& pose) const {
+    if (hand < 0 || hand > 1 || !impl_->input.grip_valid[hand]) return false;
+    pose = impl_->input.grip[hand];
+    return true;
+}
+
+float Session::trigger(int hand) const { return hand == 0 || hand == 1 ? impl_->input.trigger_v[hand] : 0.0f; }
+
 bool Session::wheel_held() const { return impl_->input.wheel_held; }
 
 float Session::grip(int hand) const { return hand == 0 || hand == 1 ? impl_->input.squeeze_v[hand] : 0.0f; }
