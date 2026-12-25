@@ -1109,7 +1109,7 @@ bool Session::begin_frame() {
 
 void Session::show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color, const render::Vec3& tint, float alpha) {
     Impl& x = *impl_;
-    if (x.pointer_failed || alpha <= 0.004f || (alpha < 0.5f && !x.color_scale)) return;
+    if (x.pointer_failed || beams_.size() >= size_t(kMostPointers) || alpha <= 0.004f || (alpha < 0.5f && !x.color_scale)) return;
     if (!x.pointer.handle) {
         using P = PointerPicture;
         const P p = pointer_picture(color);
@@ -1121,7 +1121,7 @@ void Session::show_pointer(const render::Vec3& from, const render::Vec3& to, boo
             return;
         }
     }
-    beam_on_ = true, beam_dot_ = dot, beam_from_ = from, beam_to_ = to, beam_tint_ = tint, beam_alpha_ = std::min(alpha, 1.0f);
+    beams_.push_back({from, to, tint, dot, std::min(alpha, 1.0f)});
 }
 
 int Session::add_picture(const void* rgba, int w, int h) {
@@ -1162,7 +1162,8 @@ void Session::show_picture(int id, const Pose& pose, float width, float alpha, c
 
 void Session::end_frame() {
     Impl& x = *impl_;
-    const bool beam = std::exchange(beam_on_, false);
+    const std::vector<Beam> beams = std::exchange(beams_, {});
+    const bool beam = !beams.empty();
     std::vector<Impl::ShownPicture> shown;
     shown.swap(x.shown_pictures);
     if (!x.frame_open) return;
@@ -1190,12 +1191,11 @@ void Session::end_frame() {
     auto proj = xr_init<XrCompositionLayerProjection>(XR_TYPE_COMPOSITION_LAYER_PROJECTION);
     auto layer_settings = xr_init<XrCompositionLayerSettingsFB>(XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB);
     auto quad = xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
-    XrCompositionLayerQuad pointer[2] = {xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD),
-                                         xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD)};
+    std::array<XrCompositionLayerQuad, 2 * kMostPointers> pointer = quad_layers<2 * kMostPointers>();
     std::array<XrCompositionLayerQuad, kMostPictures> pictures = quad_layers<kMostPictures>();
     std::array<XrCompositionLayerColorScaleBiasKHR, kMostPictures> fades{};
-    XrCompositionLayerColorScaleBiasKHR beam_fade{};
-    const XrCompositionLayerBaseHeader* layers[4 + kMostPictures] = {};
+    std::array<XrCompositionLayerColorScaleBiasKHR, kMostPointers> beam_fades{};
+    const XrCompositionLayerBaseHeader* layers[2 + 2 * kMostPointers + kMostPictures] = {};
     u32 layer_count = 0;
     // The pictures shown, in the eyes' frames only: those others draw under the panel, the rest over it.
     auto show_pictures = [&](bool surfaces) {
@@ -1341,23 +1341,25 @@ void Session::end_frame() {
             }
             layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
             // The pointer over both: 8 mm wide with its soft edges, its dot 14 mm.
-            if (beam && x.pointer_drawn) {
+            for (size_t n = 0; n < beams.size() && x.pointer_drawn; ++n) {
+                const Beam& one = beams[n];
                 using P = PointerPicture;
-                const PointerQuad quads[2] = {beam_quad(beam_from_, beam_to_, x.head.pos, 0.008f), dot_quad(beam_to_, x.head.pos, 0.014f)};
+                const PointerQuad quads[2] = {beam_quad(one.from, one.to, x.head.pos, 0.008f), dot_quad(one.to, x.head.pos, 0.014f)};
                 const XrRect2Di parts[2] = {{{0, 0}, {P::kBeamWidth, P::kHeight}}, {{P::kDotLeft, 0}, {P::kDotSize, P::kDotSize}}};
-                for (int i = 0; i < (beam_dot_ ? 2 : 1); ++i) {
+                for (int i = 0; i < (one.dot ? 2 : 1); ++i) {
                     if (!quads[i].shown) continue;
                     const PointerTurn t = turn_of(quads[i]);
-                    XrCompositionLayerQuad& l = pointer[i];
+                    XrCompositionLayerQuad& l = pointer[2 * n + size_t(i)];
                     l.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                     l.space = x.local;
                     l.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                     l.subImage = {x.pointer.handle, parts[i], 0};
                     l.pose = {{t.x, t.y, t.z, t.w}, {quads[i].middle.x, quads[i].middle.y, quads[i].middle.z}};
                     l.size = {quads[i].width, quads[i].height};
-                    if (const render::Vec3& t3 = beam_tint_; x.color_scale && (beam_alpha_ < 1 || t3.x != 1 || t3.y != 1 || t3.z != 1)) {
+                    if (const render::Vec3& t3 = one.tint; x.color_scale && (one.alpha < 1 || t3.x != 1 || t3.y != 1 || t3.z != 1)) {
+                        XrCompositionLayerColorScaleBiasKHR& beam_fade = beam_fades[n];
                         beam_fade = xr_init<XrCompositionLayerColorScaleBiasKHR>(XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR);
-                        beam_fade.colorScale = {t3.x * beam_alpha_, t3.y * beam_alpha_, t3.z * beam_alpha_, beam_alpha_}; // (premultiplied)
+                        beam_fade.colorScale = {t3.x * one.alpha, t3.y * one.alpha, t3.z * one.alpha, one.alpha}; // (premultiplied)
                         beam_fade.colorBias = {0, 0, 0, 0};
                         l.next = &beam_fade;
                     }

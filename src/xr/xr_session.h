@@ -285,8 +285,9 @@ public:
     bool pointer(float& u, float& v, bool& pressed) const;
     // This frame shows a pointer's beam from `from` to `to` (the seated space), with `dot` a dot at its end: each a layer of its
     // own over the eyes and the panel or the screen, so nothing covers it and space warp never bends it. Before
-    // SDL_RenderPresent, each frame it shows. The color is the first call's; `tint` and `alpha` (0..1) are this frame's, over it (a
+    // SDL_RenderPresent, each frame it shows; as many as kMostPointers in a frame, by a call for each. The color is the first call's; `tint` and `alpha` (0..1) are this frame's, over it (a
     // runtime without XR_KHR_composition_layer_color_scale_bias does not tint, and shows none that is fainter than half).
+    static constexpr int kMostPointers = 4;
     void show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color = {1, 1, 1}, const render::Vec3& tint = {1, 1, 1}, float alpha = 1);
     // A controller's aim this frame (`hand` 0 left, 1 right), in the seated space: the way it points is its -z. False
     // while it is not tracked.
@@ -346,9 +347,8 @@ private:
     bool trigger_down_ = false;
     bool a_clicks_ = false, a_held_ = false, a_click_ = false; // a_click_: this A press clicks
     bool recenter_pending_ = false;
-    bool beam_on_ = false, beam_dot_ = false; // show_pointer's this frame
-    render::Vec3 beam_from_, beam_to_, beam_tint_{1, 1, 1};
-    float beam_alpha_ = 1;
+    struct Beam { render::Vec3 from, to, tint; bool dot; float alpha; };
+    std::vector<Beam> beams_; // show_pointer's this frame
 };
 
 } // namespace gt3r::xr

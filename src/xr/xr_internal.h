@@ -194,7 +194,7 @@ struct Session::Impl {
             xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW),
             xr_init<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW)};
         XrCompositionLayerSettingsFB settings = xr_init<XrCompositionLayerSettingsFB>(XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB);
-        static constexpr int kQuads = 3 + Session::kMostPictures;
+        static constexpr int kQuads = 1 + 2 * Session::kMostPointers + Session::kMostPictures;
         std::array<XrCompositionLayerQuad, kQuads> quads = quad_layers<kQuads>();
         std::array<XrCompositionLayerColorScaleBiasKHR, kQuads> fades{};
         const XrCompositionLayerBaseHeader* layers[1 + kQuads] = {};
