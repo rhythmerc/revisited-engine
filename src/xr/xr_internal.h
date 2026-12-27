@@ -108,6 +108,9 @@ struct Session::Impl {
     bool foveation = false;  // the runtime and the device have it
     bool foveated = false;   // the eye image has density maps (Session::foveated)
     int foveation_level = 0; // the level its profile has
+    // XR_KHR_visibility_mask (optional): what the lenses show of each eye (Session::lens_area)
+    PFN_xrGetVisibilityMaskKHR xrGetVisibilityMaskKHR = nullptr;
+    int lens_changes = 0;
     // XR_FB_space_warp (optional): motion vectors and depth with the eyes (Session::space_warp_targets)
     bool space_warp = false;
 #ifdef XR_META_recommended_layer_resolution

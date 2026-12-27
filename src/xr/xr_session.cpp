@@ -42,6 +42,7 @@ const char* const kOptionalExtensions[] = {
 #ifdef SDL_PLATFORM_ANDROID
     kAndroidSurface,
 #endif
+    XR_KHR_VISIBILITY_MASK_EXTENSION_NAME,
     XR_FB_SPACE_WARP_EXTENSION_NAME,
     XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME,
     XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME,
@@ -395,6 +396,7 @@ bool Session::Impl::load_functions() {
     opt("xrEnumeratePerformanceMetricsCounterPathsMETA", xrEnumeratePerformanceMetricsCounterPathsMETA);
     opt("xrSetPerformanceMetricsStateMETA", xrSetPerformanceMetricsStateMETA);
     opt("xrQueryPerformanceMetricsCounterMETA", xrQueryPerformanceMetricsCounterMETA);
+    opt("xrGetVisibilityMaskKHR", xrGetVisibilityMaskKHR);
     opt("xrCreateFoveationProfileFB", xrCreateFoveationProfileFB);
     opt("xrDestroyFoveationProfileFB", xrDestroyFoveationProfileFB);
     opt("xrUpdateSwapchainFB", xrUpdateSwapchainFB);
@@ -942,6 +944,30 @@ double Session::frame_interval() const { return impl_->rate > 1 ? 1.0 / double(i
 s64 Session::display_time() const { return s64(impl_->frame.predictedDisplayTime); }
 Pose Session::head() const { return impl_->head; }
 
+int Session::lens_changes() const { return impl_->lens_changes; }
+
+std::vector<std::array<float, 2>> Session::lens_area(int eye) const {
+    const Impl& x = *impl_;
+    std::vector<std::array<float, 2>> out;
+    if (!x.xrGetVisibilityMaskKHR || !x.session) return out;
+    auto mask = xr_init<XrVisibilityMaskKHR>(XR_TYPE_VISIBILITY_MASK_KHR);
+    const auto get = [&] {
+        return XR_SUCCEEDED(x.xrGetVisibilityMaskKHR(x.session, kStereo, u32(eye), XR_VISIBILITY_MASK_TYPE_VISIBLE_TRIANGLE_MESH_KHR, &mask));
+    };
+    if (!get() || !mask.vertexCountOutput || !mask.indexCountOutput) return out;
+    std::vector<XrVector2f> corners(mask.vertexCountOutput);
+    std::vector<u32> indices(mask.indexCountOutput);
+    mask.vertexCapacityInput = u32(corners.size()), mask.vertices = corners.data();
+    mask.indexCapacityInput = u32(indices.size()), mask.indices = indices.data();
+    if (!get()) return out;
+    for (u32 k = 0; k + 2 < mask.indexCountOutput; k += 3)
+        for (u32 c = 0; c < 3; ++c) {
+            if (indices[k + c] >= corners.size()) return {};
+            out.push_back({corners[indices[k + c]].x, corners[indices[k + c]].y});
+        }
+    return out;
+}
+
 void Session::poll() {
     Impl& x = *impl_;
     auto ev = xr_init<XrEventDataBuffer>(XR_TYPE_EVENT_DATA_BUFFER);
@@ -997,6 +1023,9 @@ void Session::poll() {
             x.rate = e.toDisplayRefreshRate;
             break;
         }
+        case XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR:
+            x.lens_changes++;
+            break;
         case XR_TYPE_EVENT_DATA_PERF_SETTINGS_EXT: {
             // The headset short of cooling or power, or over it: what it then withholds (a GPU's highest clocks) shows as
             // slower frames.

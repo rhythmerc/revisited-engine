@@ -25,6 +25,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <string>
 #include <utility>
@@ -200,6 +201,10 @@ public:
     GpuLoad gpu_load();
     // Settings::sharpening does something here: the runtime takes it (XR_FB_composition_layer_settings).
     bool can_sharpen() const;
+    // What the lens shows of an eye's image (XR_KHR_visibility_mask): triangles, three corners each, x and y one unit ahead
+    // of the eye (tangents of the angles, y up). Empty: the runtime does not say. Another once lens_changes() is another number.
+    std::vector<std::array<float, 2>> lens_area(int eye) const;
+    int lens_changes() const;
     bool multiview() const; // the device draws multiview passes (DeviceRequest::multiview, granted)
     // Foveation (Settings::foveation above 0 when the session began, and the runtime and the device have it): the eye
     // image has density maps, fewer pixels shaded towards the edges. Pipelines drawing into it are made with
