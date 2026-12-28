@@ -1,0 +1,736 @@
+SDL main (the VR builds' SDL), after sdl-main-gpu-pipeline-cache.patch: a render pass that reads its own depth.
+SDL_UseGPURenderPassDepthInput has the next pass begin with depth alone; from SDL_ReadGPURenderPassDepth on its
+colors are drawn, with that depth tested, not written, and read by the fragment shaders as an input attachment (set 4,
+binding 0). Two subpasses: a tiled GPU has the depth at hand in the tile, where the same from a texture is fetched from
+memory for each pixel of each layer (soft particles). The depth texture is made with
+SDL_PROP_GPU_TEXTURE_CREATE_DEPTH_INPUT_BOOLEAN, the pass's pipelines with
+SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_DEPTH_INPUT_NUMBER. Vulkan only; SDL_GPU_RENDER_PASS_DEPTH_INPUT is defined where it is.
+Applied by cmake/Dependencies.cmake after sdl-main-gpu-pipeline-cache.patch.
+
+diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
+index da5257c4e..85084c7ff 100644
+--- a/include/SDL3/SDL_gpu.h
++++ b/include/SDL3/SDL_gpu.h
+@@ -2892,6 +2892,26 @@ extern SDL_DECLSPEC SDL_GPUGraphicsPipeline * SDLCALL SDL_CreateGPUGraphicsPipel
+  */
+ #define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VIEW_COUNT_NUMBER "SDL.gpu.graphicspipeline.create.view_count"
+ 
++/**
++ * For a graphics pipeline bound in render passes that read their own depth
++ * (SDL_UseGPURenderPassDepthInput); such passes bind only such pipelines.
++ * 1: before SDL_ReadGPURenderPassDepth, where only the depth is written, no
++ * color; 2: after it, where the depth is tested and not written, and the
++ * fragment shader has it as input attachment 0 at set 4, binding 0. 0 (the
++ * default): in other passes.
++ *
++ * \since This property is available in the depth input patch.
++ */
++#define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_DEPTH_INPUT_NUMBER "SDL.gpu.graphicspipeline.create.depth_input"
++
++/**
++ * True for a depth texture (of a format without stencil) whose depth is read
++ * by the render passes it is the target of (SDL_UseGPURenderPassDepthInput).
++ *
++ * \since This property is available in the depth input patch.
++ */
++#define SDL_PROP_GPU_TEXTURE_CREATE_DEPTH_INPUT_BOOLEAN "SDL.gpu.texture.create.depth_input"
++
+ /**
+  * True for a graphics pipeline bound in render passes shaded at the density of
+  * a fragment density map (SDL_UseGPUXRFragmentDensityMap); such passes bind
+@@ -3683,6 +3703,39 @@ extern SDL_DECLSPEC SDL_GPURenderPass * SDLCALL SDL_BeginGPURenderPassWithViews(
+     const SDL_GPUDepthStencilTargetInfo *depth_stencil_target_info,
+     Uint32 view_count);
+ 
++/** Defined where SDL_UseGPURenderPassDepthInput is (the depth input patch). */
++#define SDL_GPU_RENDER_PASS_DEPTH_INPUT 1
++
++/**
++ * Has the next render pass begun on a command buffer read its own depth: first
++ * depth alone is drawn, then, from SDL_ReadGPURenderPassDepth on, colors, whose
++ * shaders have what the depth target holds at their pixel. A tiled GPU has
++ * that at hand, where a texture of the same would be fetched from memory.
++ *
++ * Its depth texture is made with SDL_PROP_GPU_TEXTURE_CREATE_DEPTH_INPUT_BOOLEAN
++ * and its pipelines with SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_DEPTH_INPUT_NUMBER.
++ *
++ * \param command_buffer a command buffer.
++ * \returns true on success, false when the driver cannot: the pass is then as
++ *          any other (call SDL_GetError() for more information).
++ *
++ * \since This function is available in the depth input patch.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_UseGPURenderPassDepthInput(SDL_GPUCommandBuffer *command_buffer);
++
++/**
++ * Goes on from drawing a render pass's depth to reading it
++ * (SDL_UseGPURenderPassDepthInput). Once a pass, before anything is drawn into
++ * its colors; pipelines are bound anew after it.
++ *
++ * \param render_pass a render pass.
++ * \returns true on success or false on failure; call SDL_GetError() for more
++ *          information.
++ *
++ * \since This function is available in the depth input patch.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_ReadGPURenderPassDepth(SDL_GPURenderPass *render_pass);
++
+ /** Defined where SDL_UseGPURenderPassArea is (the render pass area patch). */
+ #define SDL_GPU_RENDER_PASS_AREA 1
+ 
+diff --git a/src/dynapi/SDL_dynapi_overrides.h b/src/dynapi/SDL_dynapi_overrides.h
+index 9eb051658..61a42b63e 100644
+--- a/src/dynapi/SDL_dynapi_overrides.h
++++ b/src/dynapi/SDL_dynapi_overrides.h
+@@ -48,6 +48,8 @@
+ #define SDL_BeginGPURenderPassWithViews SDL_BeginGPURenderPassWithViews_REAL
+ #define SDL_UseGPUXRFragmentDensityMap SDL_UseGPUXRFragmentDensityMap_REAL
+ #define SDL_UseGPURenderPassArea SDL_UseGPURenderPassArea_REAL
++#define SDL_UseGPURenderPassDepthInput SDL_UseGPURenderPassDepthInput_REAL
++#define SDL_ReadGPURenderPassDepth SDL_ReadGPURenderPassDepth_REAL
+ #define SDL_TimeGPUCommandBuffer SDL_TimeGPUCommandBuffer_REAL
+ #define SDL_GetGPUCommandBufferTime SDL_GetGPUCommandBufferTime_REAL
+ #define SDL_BindAudioStream SDL_BindAudioStream_REAL
+diff --git a/src/dynapi/SDL_dynapi_procs.h b/src/dynapi/SDL_dynapi_procs.h
+index 27cbda0ac..d9f6f5e6b 100644
+--- a/src/dynapi/SDL_dynapi_procs.h
++++ b/src/dynapi/SDL_dynapi_procs.h
+@@ -1360,3 +1360,5 @@ SDL_DYNAPI_PROC(bool,SDL_UseGPUXRFragmentDensityMap,(SDL_GPUCommandBuffer *a, SD
+ SDL_DYNAPI_PROC(bool,SDL_UseGPURenderPassArea,(SDL_GPUCommandBuffer *a, Uint32 b, Uint32 c),(a,b,c),return)
+ SDL_DYNAPI_PROC(bool,SDL_TimeGPUCommandBuffer,(SDL_GPUCommandBuffer *a, Uint64 b),(a,b),return)
+ SDL_DYNAPI_PROC(bool,SDL_GetGPUCommandBufferTime,(SDL_GPUDevice *a, Uint64 *b, Uint64 *c, Uint64 *d),(a,b,c,d),return)
++SDL_DYNAPI_PROC(bool,SDL_UseGPURenderPassDepthInput,(SDL_GPUCommandBuffer *a),(a),return)
++SDL_DYNAPI_PROC(bool,SDL_ReadGPURenderPassDepth,(SDL_GPURenderPass *a),(a),return)
+diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+index 6f5d52993..75bf0fdb9 100644
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -3737,6 +3737,32 @@ SDL_GPUTextureFormat* SDL_GetGPUXRSwapchainFormats(
+     return device->GetXRSwapchainFormats(device->driverData, session, num_formats);
+ }
+ 
++bool SDL_UseGPURenderPassDepthInput(
++    SDL_GPUCommandBuffer *command_buffer)
++{
++    CHECK_PARAM(command_buffer == NULL) {
++        SDL_InvalidParamError("command_buffer");
++        return false;
++    }
++    if (COMMAND_BUFFER_DEVICE->UseRenderPassDepthInput == NULL) {
++        return SDL_SetError("This GPU device has no render passes that read their depth");
++    }
++    return COMMAND_BUFFER_DEVICE->UseRenderPassDepthInput(command_buffer);
++}
++
++bool SDL_ReadGPURenderPassDepth(
++    SDL_GPURenderPass *render_pass)
++{
++    CHECK_PARAM(render_pass == NULL) {
++        SDL_InvalidParamError("render_pass");
++        return false;
++    }
++    if (RENDERPASS_DEVICE->ReadRenderPassDepth == NULL) {
++        return SDL_SetError("This GPU device has no render passes that read their depth");
++    }
++    return RENDERPASS_DEVICE->ReadRenderPassDepth(RENDERPASS_COMMAND_BUFFER);
++}
++
+ bool SDL_UseGPURenderPassArea(
+     SDL_GPUCommandBuffer *command_buffer,
+     Uint32 width,
+diff --git a/src/gpu/SDL_sysgpu.h b/src/gpu/SDL_sysgpu.h
+index c70a5710c..d2900d973 100644
+--- a/src/gpu/SDL_sysgpu.h
++++ b/src/gpu/SDL_sysgpu.h
+@@ -802,6 +802,12 @@ struct SDL_GPUDevice
+         Uint64 *endNs);
+ 
+     // The next render pass's area (SDL_UseGPURenderPassArea); NULL for drivers without it.
++    bool (*UseRenderPassDepthInput)(
++        SDL_GPUCommandBuffer *commandBuffer);
++
++    bool (*ReadRenderPassDepth)(
++        SDL_GPUCommandBuffer *commandBuffer);
++
+     void (*UseRenderPassArea)(
+         SDL_GPUCommandBuffer *commandBuffer,
+         Uint32 width,
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index 369711065..df8734fdd 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -632,6 +632,10 @@ struct VulkanTexture
+     // Multiview render target views (SDL_BeginGPURenderPassWithViews): per level, layers 0 .. multiviewViewCount - 1.
+     VkImageView *multiviewViews;
+     Uint32 multiviewViewCount;
++    // Its depth as a later subpass reads it (SDL_ReadGPURenderPassDepth): made on first use, for one view of it.
++    VkDescriptorPool depthInputPool;
++    VkDescriptorSet depthInputSet;
++    VkImageView depthInputView;
+     VkComponentMapping swizzle;
+     VkImageAspectFlags aspectFlags;
+     Uint32 depth; // used for cleanup only
+@@ -836,6 +840,8 @@ typedef struct GraphicsPipelineResourceLayoutHashTableKey
+     Uint32 fragmentStorageTextureCount;
+     Uint32 fragmentStorageBufferCount;
+     Uint32 fragmentUniformBufferCount;
++
++    Uint32 depthInput; // 1: set 4 is the pass's own depth (SDL_ReadGPURenderPassDepth)
+ } GraphicsPipelineResourceLayoutHashTableKey;
+ 
+ typedef struct VulkanGraphicsPipelineResourceLayout
+@@ -860,6 +866,8 @@ typedef struct VulkanGraphicsPipelineResourceLayout
+     Uint32 fragmentStorageTextureCount;
+     Uint32 fragmentStorageBufferCount;
+     Uint32 fragmentUniformBufferCount;
++
++    bool depthInput; // set 4: the pass's own depth
+ } VulkanGraphicsPipelineResourceLayout;
+ 
+ typedef struct VulkanGraphicsPipeline
+@@ -950,6 +958,7 @@ typedef struct RenderPassHashTableKey
+     Uint32 numResolveTargets;
+     RenderPassDepthStencilTargetDescription depthStencilTargetDescription;
+     VkSampleCountFlagBits sampleCount;
++    bool depthInput; // two subpasses: the first lays the depth, the second reads it
+ } RenderPassHashTableKey;
+ 
+ typedef struct VulkanRenderPassHashTableValue
+@@ -965,6 +974,7 @@ typedef struct FramebufferHashTableKey
+     Uint32 numResolveAttachments;
+     VkImageView depthStencilAttachmentView;
+     VkImageView densityMapView; // VK_NULL_HANDLE: none
++    bool depthInput; // for a render pass of two subpasses
+     Uint32 width;
+     Uint32 height;
+ } FramebufferHashTableKey;
+@@ -1022,6 +1032,11 @@ typedef struct VulkanCommandBuffer
+     // The area of the next render pass begun (SDL_UseGPURenderPassArea), or 0: its targets' size
+     Uint32 nextAreaWidth;
+     Uint32 nextAreaHeight;
++    // The next render pass has a second subpass, which reads its depth (SDL_UseGPURenderPassDepthInput); of the one there is: its depth, and once that is read, as what
++    bool nextDepthInput;
++    VulkanTexture *depthInputTexture;
++    VkImageView depthInputView;
++    VkDescriptorSet depthInputSet;
+     // The pair of timestamps it writes (SDL_TimeGPUCommandBuffer), or -1, and the caller's number for it
+     Sint32 timingSlot;
+     Uint64 timingTag;
+@@ -1182,6 +1197,8 @@ typedef struct VulkanTiming
+ 
+ struct VulkanRenderer
+ {
++    VkDescriptorSetLayout depthInputLayout; // of set 4: one input attachment (made with the device)
++
+     // The pipeline cache kept in a file between runs (SDL_PROP_GPU_DEVICE_CREATE_VULKAN_PIPELINE_CACHE_FILE)
+     VkPipelineCache pipelineCache;
+     char *pipelineCacheFile;
+@@ -3248,6 +3265,10 @@ static void VULKAN_INTERNAL_DestroyTexture(
+         SDL_free(texture->multiviewViews);
+     }
+ 
++    if (texture->depthInputPool != VK_NULL_HANDLE) {
++        renderer->vkDestroyDescriptorPool(renderer->logicalDevice, texture->depthInputPool, NULL);
++    }
++
+     if (texture->fullView) {
+         renderer->vkDestroyImageView(
+             renderer->logicalDevice,
+@@ -3536,6 +3557,7 @@ static Uint32 SDLCALL VULKAN_INTERNAL_GraphicsPipelineResourceLayoutHashFunction
+     result = result * hashFactor + hashTableKey->fragmentStorageBufferCount;
+     result = result * hashFactor + hashTableKey->fragmentStorageTextureCount;
+     result = result * hashFactor + hashTableKey->fragmentUniformBufferCount;
++    result = result * hashFactor + hashTableKey->depthInput;
+     return result;
+ }
+ static bool SDLCALL VULKAN_INTERNAL_GraphicsPipelineResourceLayoutHashKeyMatch(void *userdata, const void *aKey, const void *bKey)
+@@ -3664,6 +3686,7 @@ static Uint32 SDLCALL VULKAN_INTERNAL_RenderPassHashFunction(void *userdata, con
+     result = result * hashFactor + hashTableKey->sampleCount;
+     result = result * hashFactor + hashTableKey->viewCount;
+     result = result * hashFactor + (Uint32)hashTableKey->densityMapFormat;
++    result = result * hashFactor + (hashTableKey->depthInput ? 1 : 0);
+ 
+     return result;
+ }
+@@ -3685,6 +3708,10 @@ static bool SDLCALL VULKAN_INTERNAL_RenderPassHashKeyMatch(void *userdata, const
+         return 0;
+     }
+ 
++    if (a->depthInput != b->depthInput) {
++        return 0;
++    }
++
+     if (a->densityMapFormat != b->densityMapFormat) {
+         return 0;
+     }
+@@ -3803,6 +3830,10 @@ static bool SDLCALL VULKAN_INTERNAL_FramebufferHashKeyMatch(void *userdata, cons
+         return 0;
+     }
+ 
++    if (a->depthInput != b->depthInput) {
++        return 0;
++    }
++
+     if (a->densityMapView != b->densityMapView) {
+         return 0;
+     }
+@@ -4104,7 +4135,8 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
+ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipelineResourceLayout(
+     VulkanRenderer *renderer,
+     VulkanShader *vertexShader,
+-    VulkanShader *fragmentShader)
++    VulkanShader *fragmentShader,
++    bool depthInput)
+ {
+     GraphicsPipelineResourceLayoutHashTableKey key;
+     SDL_zero(key);
+@@ -4118,6 +4150,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
+     key.fragmentStorageTextureCount = fragmentShader->numStorageTextures;
+     key.fragmentStorageBufferCount = fragmentShader->numStorageBuffers;
+     key.fragmentUniformBufferCount = fragmentShader->numUniformBuffers;
++    key.depthInput = depthInput;
+ 
+     SDL_LockMutex(renderer->graphicsPipelineLayoutFetchLock);
+ 
+@@ -4130,7 +4163,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
+     }
+ 
+     VkPipelineLayoutCreateInfo pipelineLayoutCreateInfo;
+-    VkDescriptorSetLayout descriptorSetLayouts[4];
++    VkDescriptorSetLayout descriptorSetLayouts[5];
+     VkResult vulkanResult;
+ 
+     pipelineResourceLayout = SDL_calloc(1, sizeof(VulkanGraphicsPipelineResourceLayout));
+@@ -4179,6 +4212,8 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
+     descriptorSetLayouts[1] = pipelineResourceLayout->descriptorSetLayouts[1]->descriptorSetLayout;
+     descriptorSetLayouts[2] = pipelineResourceLayout->descriptorSetLayouts[2]->descriptorSetLayout;
+     descriptorSetLayouts[3] = pipelineResourceLayout->descriptorSetLayouts[3]->descriptorSetLayout;
++    descriptorSetLayouts[4] = renderer->depthInputLayout;
++    pipelineResourceLayout->depthInput = depthInput;
+ 
+     pipelineResourceLayout->vertexSamplerCount = vertexShader->numSamplers;
+     pipelineResourceLayout->vertexStorageTextureCount = vertexShader->numStorageTextures;
+@@ -4195,7 +4230,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
+     pipelineLayoutCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+     pipelineLayoutCreateInfo.pNext = NULL;
+     pipelineLayoutCreateInfo.flags = 0;
+-    pipelineLayoutCreateInfo.setLayoutCount = 4;
++    pipelineLayoutCreateInfo.setLayoutCount = depthInput ? 5 : 4;
+     pipelineLayoutCreateInfo.pSetLayouts = descriptorSetLayouts;
+     pipelineLayoutCreateInfo.pushConstantRangeCount = 0;
+     pipelineLayoutCreateInfo.pPushConstantRanges = NULL;
+@@ -5340,6 +5375,9 @@ static void VULKAN_DestroyDevice(
+     }
+ 
+     VULKAN_INTERNAL_DestroyPipelineCache(renderer);
++    if (renderer->depthInputLayout != VK_NULL_HANDLE) {
++        renderer->vkDestroyDescriptorSetLayout(renderer->logicalDevice, renderer->depthInputLayout, NULL);
++    }
+     renderer->vkDestroyDevice(renderer->logicalDevice, NULL);
+     renderer->vkDestroyInstance(renderer->instance, NULL);
+ 
+@@ -6049,6 +6087,9 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
+     }
+     if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
+         vkUsageFlags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
++        if (SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_DEPTH_INPUT_BOOLEAN, false)) {
++            vkUsageFlags |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
++        }
+     }
+     if (createinfo->usage & (SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE |
+                              SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE)) {
+@@ -6389,16 +6430,16 @@ static VulkanTextureSubresource *VULKAN_INTERNAL_PrepareTextureSubresourceForWri
+ static void VULKAN_INTERNAL_SetRenderPassViews(
+     VkRenderPassCreateInfo *renderPassCreateInfo,
+     VkRenderPassMultiviewCreateInfo *multiviewCreateInfo,
+-    Uint32 *viewMask,
++    Uint32 *viewMask, // two
+     Uint32 viewCount)
+ {
+     if (viewCount <= 1) {
+         return;
+     }
+-    *viewMask = (1u << viewCount) - 1;
++    viewMask[0] = viewMask[1] = (1u << viewCount) - 1;
+     SDL_zerop(multiviewCreateInfo);
+     multiviewCreateInfo->sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
+-    multiviewCreateInfo->subpassCount = 1;
++    multiviewCreateInfo->subpassCount = renderPassCreateInfo->subpassCount;
+     multiviewCreateInfo->pViewMasks = viewMask;
+     multiviewCreateInfo->correlationMaskCount = 1;
+     multiviewCreateInfo->pCorrelationMasks = viewMask;
+@@ -6437,17 +6478,56 @@ static void VULKAN_INTERNAL_SetRenderPassDensityMap(
+     renderPassCreateInfo->attachmentCount = *attachmentDescriptionCount;
+ }
+ 
++// A pass that reads its own depth (SDL_UseGPURenderPassDepthInput): what is drawn into its colors is the second of two subpasses, with the depth there only read, by
++// the depth test and as input attachment 0 of the shaders. The first has the depth alone.
++typedef struct VulkanDepthInputSubpasses
++{
++    VkSubpassDescription subpasses[2];
++    VkAttachmentReference written, read;
++    VkSubpassDependency dependency;
++} VulkanDepthInputSubpasses;
++
++static void VULKAN_INTERNAL_SetRenderPassDepthInput(
++    VkRenderPassCreateInfo *renderPassCreateInfo,
++    VulkanDepthInputSubpasses *two,
++    Uint32 viewCount)
++{
++    SDL_zerop(two);
++    two->written = *renderPassCreateInfo->pSubpasses[0].pDepthStencilAttachment;
++    two->read = two->written;
++    two->read.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
++    two->subpasses[0].pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
++    two->subpasses[0].pDepthStencilAttachment = &two->written;
++    two->subpasses[1] = renderPassCreateInfo->pSubpasses[0];
++    two->subpasses[1].pDepthStencilAttachment = &two->read;
++    two->subpasses[1].inputAttachmentCount = 1;
++    two->subpasses[1].pInputAttachments = &two->read;
++    two->dependency.srcSubpass = 0;
++    two->dependency.dstSubpass = 1;
++    two->dependency.srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
++    two->dependency.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++    two->dependency.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
++    two->dependency.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
++    two->dependency.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT | (viewCount > 1 ? VK_DEPENDENCY_VIEW_LOCAL_BIT : 0);
++    renderPassCreateInfo->subpassCount = 2;
++    renderPassCreateInfo->pSubpasses = two->subpasses;
++    renderPassCreateInfo->dependencyCount = 1;
++    renderPassCreateInfo->pDependencies = &two->dependency;
++}
++
+ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
+     VulkanRenderer *renderer,
+     const SDL_GPUColorTargetInfo *colorTargetInfos,
+     Uint32 numColorTargets,
+     const SDL_GPUDepthStencilTargetInfo *depthStencilTargetInfo,
+     Uint32 viewCount,
+-    VkFormat densityMapFormat)
++    VkFormat densityMapFormat,
++    bool depthInput)
+ {
+     VkRenderPassFragmentDensityMapCreateInfoEXT densityMapCreateInfo;
+     VkRenderPassMultiviewCreateInfo multiviewCreateInfo;
+-    Uint32 viewMask;
++    VulkanDepthInputSubpasses two;
++    Uint32 viewMask[2];
+     VkResult vulkanResult;
+     VkAttachmentDescription attachmentDescriptions[2 * MAX_COLOR_TARGET_BINDINGS + 2 /* depth, density map */];
+     VkAttachmentReference colorAttachmentReferences[MAX_COLOR_TARGET_BINDINGS];
+@@ -6552,7 +6632,10 @@ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
+     renderPassCreateInfo.pSubpasses = &subpass;
+     renderPassCreateInfo.dependencyCount = 0;
+     renderPassCreateInfo.pDependencies = NULL;
+-    VULKAN_INTERNAL_SetRenderPassViews(&renderPassCreateInfo, &multiviewCreateInfo, &viewMask, viewCount);
++    if (depthInput && subpass.pDepthStencilAttachment != NULL) {
++        VULKAN_INTERNAL_SetRenderPassDepthInput(&renderPassCreateInfo, &two, viewCount);
++    }
++    VULKAN_INTERNAL_SetRenderPassViews(&renderPassCreateInfo, &multiviewCreateInfo, viewMask, viewCount);
+     VULKAN_INTERNAL_SetRenderPassDensityMap(&renderPassCreateInfo, &densityMapCreateInfo, attachmentDescriptions, &attachmentDescriptionCount, densityMapFormat);
+ 
+     vulkanResult = renderer->vkCreateRenderPass(
+@@ -6571,11 +6654,13 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
+     SDL_GPUGraphicsPipelineTargetInfo targetInfo,
+     VkSampleCountFlagBits sampleCount,
+     Uint32 viewCount,
+-    VkFormat densityMapFormat)
++    VkFormat densityMapFormat,
++    bool depthInput)
+ {
+     VkRenderPassFragmentDensityMapCreateInfoEXT densityMapCreateInfo;
+     VkRenderPassMultiviewCreateInfo multiviewCreateInfo;
+-    Uint32 viewMask;
++    VulkanDepthInputSubpasses two;
++    Uint32 viewMask[2];
+     VkAttachmentDescription attachmentDescriptions[MAX_COLOR_TARGET_BINDINGS + 2 /* depth, density map */];
+     VkAttachmentReference colorAttachmentReferences[MAX_COLOR_TARGET_BINDINGS];
+     VkAttachmentReference depthStencilAttachmentReference;
+@@ -6651,7 +6736,10 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
+     renderPassCreateInfo.pSubpasses = &subpass;
+     renderPassCreateInfo.dependencyCount = 0;
+     renderPassCreateInfo.pDependencies = NULL;
+-    VULKAN_INTERNAL_SetRenderPassViews(&renderPassCreateInfo, &multiviewCreateInfo, &viewMask, viewCount);
++    if (depthInput && subpass.pDepthStencilAttachment != NULL) {
++        VULKAN_INTERNAL_SetRenderPassDepthInput(&renderPassCreateInfo, &two, viewCount);
++    }
++    VULKAN_INTERNAL_SetRenderPassViews(&renderPassCreateInfo, &multiviewCreateInfo, viewMask, viewCount);
+     VULKAN_INTERNAL_SetRenderPassDensityMap(&renderPassCreateInfo, &densityMapCreateInfo, attachmentDescriptions, &attachmentDescriptionCount, densityMapFormat);
+ 
+     result = renderer->vkCreateRenderPass(
+@@ -6720,12 +6808,19 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
+         SDL_free(graphicsPipeline);
+         SET_STRING_ERROR_AND_RETURN("Fragment density map pipeline: the device has no VK_EXT_fragment_density_map", NULL);
+     }
++    // 1: drawn before SDL_ReadGPURenderPassDepth, into the depth alone; 2: after it
++    const Uint32 depthInput = (Uint32)SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_DEPTH_INPUT_NUMBER, 0);
++    if (depthInput > 0 && (!createinfo->target_info.has_depth_stencil_target || renderer->depthInputLayout == VK_NULL_HANDLE)) {
++        SDL_free(graphicsPipeline);
++        SET_STRING_ERROR_AND_RETURN("Depth input pipeline: it has no depth target, or the device cannot", NULL);
++    }
+     VkRenderPass transientRenderPass = VULKAN_INTERNAL_CreateTransientRenderPass(
+         renderer,
+         createinfo->target_info,
+         SDLToVK_SampleCount[createinfo->multisample_state.sample_count],
+         viewCount == 0 ? 1 : viewCount,
+-        densityMap ? VK_FORMAT_R8G8_UNORM : VK_FORMAT_UNDEFINED);
++        densityMap ? VK_FORMAT_R8G8_UNORM : VK_FORMAT_UNDEFINED,
++        depthInput > 0);
+ 
+     // Dynamic state
+ 
+@@ -6911,7 +7006,7 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
+     colorBlendStateCreateInfo.pNext = NULL;
+     colorBlendStateCreateInfo.flags = 0;
+     colorBlendStateCreateInfo.attachmentCount =
+-        createinfo->target_info.num_color_targets;
++        depthInput == 1 ? 0 : createinfo->target_info.num_color_targets;
+     colorBlendStateCreateInfo.pAttachments =
+         colorBlendAttachmentStates;
+     colorBlendStateCreateInfo.blendConstants[0] = 1.0f;
+@@ -6929,7 +7024,8 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
+         VULKAN_INTERNAL_FetchGraphicsPipelineResourceLayout(
+             renderer,
+             graphicsPipeline->vertexShader,
+-            graphicsPipeline->fragmentShader);
++            graphicsPipeline->fragmentShader,
++            depthInput == 2);
+ 
+     if (graphicsPipeline->resourceLayout == NULL) {
+         SDL_stack_free(vertexInputBindingDescriptions);
+@@ -6957,7 +7053,7 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
+     vkPipelineCreateInfo.pDynamicState = &dynamicStateCreateInfo;
+     vkPipelineCreateInfo.layout = graphicsPipeline->resourceLayout->pipelineLayout;
+     vkPipelineCreateInfo.renderPass = transientRenderPass;
+-    vkPipelineCreateInfo.subpass = 0;
++    vkPipelineCreateInfo.subpass = depthInput == 2 ? 1 : 0;
+     vkPipelineCreateInfo.basePipelineHandle = VK_NULL_HANDLE;
+     vkPipelineCreateInfo.basePipelineIndex = 0;
+ 
+@@ -7597,7 +7693,8 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
+     Uint32 numColorTargets,
+     const SDL_GPUDepthStencilTargetInfo *depthStencilTargetInfo,
+     Uint32 viewCount,
+-    VkFormat densityMapFormat)
++    VkFormat densityMapFormat,
++    bool depthInput)
+ {
+     VulkanRenderPassHashTableValue *renderPassWrapper = NULL;
+     VkRenderPass renderPassHandle;
+@@ -7627,6 +7724,7 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
+     key.numColorTargets = numColorTargets;
+     key.viewCount = viewCount;
+     key.densityMapFormat = densityMapFormat;
++    key.depthInput = depthInput;
+ 
+     if (depthStencilTargetInfo == NULL) {
+         key.depthStencilTargetDescription.format = 0;
+@@ -7660,7 +7758,8 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
+         numColorTargets,
+         depthStencilTargetInfo,
+         viewCount,
+-        densityMapFormat);
++        densityMapFormat,
++        depthInput);
+ 
+     if (renderPassHandle == VK_NULL_HANDLE) {
+         SDL_UnlockMutex(renderer->renderPassFetchLock);
+@@ -7733,7 +7832,8 @@ static VulkanFramebuffer *VULKAN_INTERNAL_FetchFramebuffer(
+     Uint32 width,
+     Uint32 height,
+     Uint32 viewCount,
+-    VkImageView densityMapView)
++    VkImageView densityMapView,
++    bool depthInput)
+ {
+     VulkanFramebuffer *vulkanFramebuffer = NULL;
+     VkFramebufferCreateInfo framebufferInfo;
+@@ -7804,6 +7904,7 @@ static VulkanFramebuffer *VULKAN_INTERNAL_FetchFramebuffer(
+     }
+ 
+     key.densityMapView = densityMapView;
++    key.depthInput = depthInput;
+     if (densityMapView != VK_NULL_HANDLE) {
+         imageViewAttachments[attachmentCount] = densityMapView;
+         attachmentCount += 1;
+@@ -8416,6 +8517,11 @@ static void VULKAN_BeginRenderPassWithViews(
+     const Uint32 nextAreaHeight = vulkanCommandBuffer->nextAreaHeight;
+     vulkanCommandBuffer->nextAreaWidth = 0;
+     vulkanCommandBuffer->nextAreaHeight = 0;
++    // Whether this pass reads its own depth (SDL_UseGPURenderPassDepthInput)
++    const bool depthInput = vulkanCommandBuffer->nextDepthInput && depthStencilTargetInfo != NULL;
++    vulkanCommandBuffer->nextDepthInput = false;
++    vulkanCommandBuffer->depthInputTexture = depthInput ? ((VulkanTextureContainer *)depthStencilTargetInfo->texture)->activeTexture : NULL;
++    vulkanCommandBuffer->depthInputSet = VK_NULL_HANDLE;
+     const Uint32 areaWidth = nextAreaWidth ? SDL_min(nextAreaWidth, framebufferWidth) : framebufferWidth;
+     const Uint32 areaHeight = nextAreaHeight ? SDL_min(nextAreaHeight, framebufferHeight) : framebufferHeight;
+     const VkFormat densityMapFormat = densityMap ? SDLToVK_TextureFormat[densityMap->container->header.info.format] : VK_FORMAT_UNDEFINED;
+@@ -8428,7 +8534,8 @@ static void VULKAN_BeginRenderPassWithViews(
+         numColorTargets,
+         depthStencilTargetInfo,
+         viewCount,
+-        densityMapFormat);
++        densityMapFormat,
++        depthInput);
+ 
+     if (renderPass == VK_NULL_HANDLE) {
+         return;
+@@ -8443,7 +8550,8 @@ static void VULKAN_BeginRenderPassWithViews(
+         framebufferWidth,
+         framebufferHeight,
+         viewCount,
+-        densityMap ? densityMap->fullView : VK_NULL_HANDLE);
++        densityMap ? densityMap->fullView : VK_NULL_HANDLE,
++        depthInput);
+ 
+     if (framebuffer == NULL) {
+         return;
+@@ -8451,6 +8559,12 @@ static void VULKAN_BeginRenderPassWithViews(
+ 
+     VULKAN_INTERNAL_TrackFramebuffer(vulkanCommandBuffer, framebuffer);
+ 
++    if (depthInput) {
++        vulkanCommandBuffer->depthInputView = viewCount > 1 ?
++            vulkanCommandBuffer->depthInputTexture->multiviewViews[depthStencilTargetInfo->mip_level] :
++            VULKAN_INTERNAL_FetchTextureSubresource((VulkanTextureContainer *)depthStencilTargetInfo->texture, depthStencilTargetInfo->layer, depthStencilTargetInfo->mip_level)->depthStencilView;
++    }
++
+     // Set clear values
+ 
+     clearValues = SDL_stack_alloc(VkClearValue, clearCount);
+@@ -8546,6 +8660,18 @@ static void VULKAN_BindGraphicsPipeline(
+ 
+     vulkanCommandBuffer->currentGraphicsPipeline = pipeline;
+ 
++    if (pipeline->resourceLayout->depthInput && vulkanCommandBuffer->depthInputSet != VK_NULL_HANDLE) {
++        renderer->vkCmdBindDescriptorSets(
++            vulkanCommandBuffer->commandBuffer,
++            VK_PIPELINE_BIND_POINT_GRAPHICS,
++            pipeline->resourceLayout->pipelineLayout,
++            4,
++            1,
++            &vulkanCommandBuffer->depthInputSet,
++            0,
++            NULL);
++    }
++
+     VULKAN_INTERNAL_TrackGraphicsPipeline(vulkanCommandBuffer, pipeline);
+ 
+     // Acquire uniform buffers if necessary
+@@ -8720,6 +8846,72 @@ static bool VULKAN_GetCommandBufferTime(
+     return found;
+ }
+ 
++static bool VULKAN_UseRenderPassDepthInput(
++    SDL_GPUCommandBuffer *commandBuffer)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    vulkanCommandBuffer->nextDepthInput = vulkanCommandBuffer->renderer->depthInputLayout != VK_NULL_HANDLE;
++    return vulkanCommandBuffer->nextDepthInput;
++}
++
++static bool VULKAN_ReadRenderPassDepth(
++    SDL_GPUCommandBuffer *commandBuffer)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
++    VulkanTexture *texture = vulkanCommandBuffer->depthInputTexture;
++    if (texture == NULL) {
++        SET_STRING_ERROR_AND_RETURN("This render pass was not begun to read its depth (SDL_UseGPURenderPassDepthInput)", false);
++    }
++    renderer->vkCmdNextSubpass(vulkanCommandBuffer->commandBuffer, VK_SUBPASS_CONTENTS_INLINE);
++
++    SDL_LockMutex(renderer->framebufferFetchLock);
++    if (texture->depthInputSet == VK_NULL_HANDLE) {
++        VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1 };
++        VkDescriptorPoolCreateInfo poolInfo;
++        VkDescriptorSetAllocateInfo setInfo;
++        VkDescriptorImageInfo image;
++        VkWriteDescriptorSet write;
++        SDL_zero(poolInfo);
++        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
++        poolInfo.maxSets = 1;
++        poolInfo.poolSizeCount = 1;
++        poolInfo.pPoolSizes = &size;
++        VkResult result = renderer->vkCreateDescriptorPool(renderer->logicalDevice, &poolInfo, NULL, &texture->depthInputPool);
++        if (result == VK_SUCCESS) {
++            SDL_zero(setInfo);
++            setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
++            setInfo.descriptorPool = texture->depthInputPool;
++            setInfo.descriptorSetCount = 1;
++            setInfo.pSetLayouts = &renderer->depthInputLayout;
++            result = renderer->vkAllocateDescriptorSets(renderer->logicalDevice, &setInfo, &texture->depthInputSet);
++        }
++        if (result != VK_SUCCESS) {
++            texture->depthInputSet = VK_NULL_HANDLE;
++            SDL_UnlockMutex(renderer->framebufferFetchLock);
++            CHECK_VULKAN_ERROR_AND_RETURN(result, vkAllocateDescriptorSets, false);
++        }
++        SDL_zero(image);
++        image.imageView = vulkanCommandBuffer->depthInputView;
++        image.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
++        SDL_zero(write);
++        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++        write.dstSet = texture->depthInputSet;
++        write.descriptorCount = 1;
++        write.descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
++        write.pImageInfo = &image;
++        renderer->vkUpdateDescriptorSets(renderer->logicalDevice, 1, &write, 0, NULL);
++        texture->depthInputView = vulkanCommandBuffer->depthInputView;
++    }
++    const bool same = texture->depthInputView == vulkanCommandBuffer->depthInputView;
++    SDL_UnlockMutex(renderer->framebufferFetchLock);
++    if (!same) {
++        SET_STRING_ERROR_AND_RETURN("A texture's depth can be read by passes over one level and layer (or set of views) of it", false);
++    }
++    vulkanCommandBuffer->depthInputSet = texture->depthInputSet;
++    return true;
++}
++
+ static void VULKAN_UseRenderPassArea(
+     SDL_GPUCommandBuffer *commandBuffer,
+     Uint32 width,
+@@ -10232,6 +10424,10 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
+     commandBuffer->nextDensityMap = NULL;
+     commandBuffer->nextAreaWidth = 0;
+     commandBuffer->nextAreaHeight = 0;
++    commandBuffer->nextDepthInput = false;
++    commandBuffer->depthInputTexture = NULL;
++    commandBuffer->depthInputView = VK_NULL_HANDLE;
++    commandBuffer->depthInputSet = VK_NULL_HANDLE;
+     commandBuffer->timingSlot = -1;
+ 
+     for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
+@@ -14234,6 +14430,20 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+     ASSIGN_DRIVER(VULKAN)
+     result->BeginRenderPassWithViews = VULKAN_BeginRenderPassWithViews;
+     result->UseRenderPassArea = VULKAN_UseRenderPassArea;
++    result->UseRenderPassDepthInput = VULKAN_UseRenderPassDepthInput;
++    result->ReadRenderPassDepth = VULKAN_ReadRenderPassDepth;
++
++    { // what a shader has a pass's own depth by; without it (it cannot be) no pass reads its own
++        VkDescriptorSetLayoutBinding binding = { 0, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
++        VkDescriptorSetLayoutCreateInfo info;
++        SDL_zero(info);
++        info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
++        info.bindingCount = 1;
++        info.pBindings = &binding;
++        if (renderer->vkCreateDescriptorSetLayout(renderer->logicalDevice, &info, NULL, &renderer->depthInputLayout) != VK_SUCCESS) {
++            renderer->depthInputLayout = VK_NULL_HANDLE;
++        }
++    }
+     result->TimeCommandBuffer = VULKAN_TimeCommandBuffer;
+     result->GetCommandBufferTime = VULKAN_GetCommandBufferTime;
+     if (renderer->fragmentDensityMapEnabled) {
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h b/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
+index b7d989822..092adedd2 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
++++ b/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
+@@ -105,6 +105,7 @@ VULKAN_DEVICE_FUNCTION(vkCmdDrawIndexed)
+ VULKAN_DEVICE_FUNCTION(vkCmdDrawIndexedIndirect)
+ VULKAN_DEVICE_FUNCTION(vkCmdDrawIndirect)
+ VULKAN_DEVICE_FUNCTION(vkCmdEndRenderPass)
++VULKAN_DEVICE_FUNCTION(vkCmdNextSubpass)
+ VULKAN_DEVICE_FUNCTION(vkCmdPipelineBarrier)
+ VULKAN_DEVICE_FUNCTION(vkCmdResetQueryPool)
+ VULKAN_DEVICE_FUNCTION(vkCmdWriteTimestamp)

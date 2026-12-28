@@ -146,6 +146,10 @@ image's. While an area is set, `end_frame` also asks the runtime what size it wo
 leaves the answer: a Quest 3 gives GPU level 5 (599 MHz; 4 is 545) only to apps whose resolution follows the load, or that trade a CPU
 level for it (the manifest's `com.oculus.trade_cpu_for_gpu_amount`), and level 6 (640) with both.
 
+**A pass that reads its own depth.** `SDL_UseGPURenderPassDepthInput` before a pass, and `SDL_ReadGPURenderPassDepth` in it once its
+depth is laid (`cmake/patches/sdl-main-gpu-depth-input.patch`): two subpasses, the second with the depth as an input attachment (set 4,
+binding 0; `subpassLoad`), so that soft particles need no texture of the depths. For one level and set of layers of a depth texture.
+
 **GPU load.** `Session::gpu_load()` gives what the runtime last measured (`XR_META_performance_metrics`, the Quest): the app's and the
 compositor's GPU time a frame and the share of the time the GPU is busy; below 0 where it is unknown. It is new about once a
 second: for a log, or a check. A frame's own time comes from `SDL_TimeGPUCommandBuffer` and `SDL_GetGPUCommandBufferTime`
