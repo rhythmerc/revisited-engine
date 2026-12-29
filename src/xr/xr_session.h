@@ -171,6 +171,9 @@ public:
     // A stereo frame this frame: eyes drawn into eye(i).canvas, the canvas holds the HUD over a
     // transparent background. Call before end_frame(); otherwise the canvas is the screen.
     void submit_stereo() { stereo_ = true; }
+    // This frame's eye array is shown as a flat screen instead, black about it: its first picture alone, on a quad `width` x
+    // `height` metres with its middle at `pose.pos` in the seated space, facing `pose`'s +z. To be called each frame it is.
+    void submit_flat(const Pose& pose, float width, float height) { stereo_ = flat_ = true, flat_pose_ = pose, flat_width_ = width, flat_height_ = height; }
     // The eyes drawn by the app straight into the headset's image instead of the eyes' canvases: one image of two
     // layers, layer i eye i, eye(0)'s size, eye_format(). With multiview() one pass draws both
     // (SDL_BeginGPURenderPassWithViews, 2 views); else one pass per layer. In a frame that renders (after a
@@ -350,6 +353,9 @@ private:
     bool eyes_valid_ = false;
     bool stereo_ = false;
     int eye_array_w_ = 0, eye_array_h_ = 0; // set_eye_array_size's (0: eye(0)'s)
+    bool flat_ = false; // submit_flat's this frame
+    Pose flat_pose_;
+    float flat_width_ = 0, flat_height_ = 0;
     int eye_area_w_ = 0, eye_area_h_ = 0;   // set_eye_array_area's this frame (0: all of it)
     int drawn_w_ = 0, drawn_h_ = 0;         // set_drawn_size's (0: the area's)
     bool hud_panel_ = false; // the last frame showed the canvas as the race's HUD panel (not the screen)
