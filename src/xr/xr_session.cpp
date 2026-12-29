@@ -1195,6 +1195,7 @@ void Session::end_frame() {
     const bool beam = !beams.empty();
     std::vector<Impl::ShownPicture> shown;
     shown.swap(x.shown_pictures);
+    const bool flat = std::exchange(flat_, false);
     if (!x.frame_open) return;
     x.frame_open = false;
     Uint64 t0 = SDL_GetTicksNS(), t1 = t0, t2 = t0;
@@ -1220,6 +1221,7 @@ void Session::end_frame() {
     auto proj = xr_init<XrCompositionLayerProjection>(XR_TYPE_COMPOSITION_LAYER_PROJECTION);
     auto layer_settings = xr_init<XrCompositionLayerSettingsFB>(XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB);
     auto quad = xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
+    auto flat_quad = xr_init<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
     std::array<XrCompositionLayerQuad, 2 * kMostPointers> pointer = quad_layers<2 * kMostPointers>();
     std::array<XrCompositionLayerQuad, kMostPictures> pictures = quad_layers<kMostPictures>();
     std::array<XrCompositionLayerColorScaleBiasKHR, kMostPictures> fades{};
@@ -1355,7 +1357,15 @@ void Session::end_frame() {
                                                                          : XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB;
                     proj.next = &layer_settings;
                 }
-                layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+                if (flat && array) {
+                    const Pose& p = flat_pose_;
+                    flat_quad.space = x.local;
+                    flat_quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                    flat_quad.subImage = pv[0].subImage;
+                    flat_quad.pose = {{p.qx, p.qy, p.qz, p.qw}, {p.pos.x, p.pos.y, p.pos.z}};
+                    flat_quad.size = {flat_width_, flat_height_};
+                    layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&flat_quad);
+                } else layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
                 show_pictures(true);
                 // The HUD: a transparent panel ahead of the seat, tilted to face the eyes.
                 const Settings& st = settings_;
@@ -1407,7 +1417,7 @@ void Session::end_frame() {
 #ifdef XR_META_recommended_layer_resolution
     // An app whose resolution follows the load: asking what size the runtime would have tells it so, which a Quest 3 wants
     // to know before it gives the GPU its highest levels. (The answer is not used: the app has its own measure.)
-    if (stereo && layer_count > 0 && eye_area_w_ > 0 && x.xrGetRecommendedLayerResolutionMETA) {
+    if (stereo && !flat && layer_count > 0 && eye_area_w_ > 0 && x.xrGetRecommendedLayerResolutionMETA) {
         auto ri = xr_init<XrRecommendedLayerResolutionGetInfoMETA>(XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_GET_INFO_META);
         // The layer as drawn, not as enlarged: one submitted at one size however small it is drawn is no changing resolution.
         XrCompositionLayerProjection drawn = proj;
