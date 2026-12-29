@@ -101,6 +101,25 @@ without), and `xr::Session::eye_array()` gives the frame's headset image of two 
 draw both eyes into in one pass (or a pass per layer); `end_frame` shows it as the eyes (docs/dev/VR.md). ✔ Monado's
 simulated headset on an RTX 3060 Ti: the multiview pass and a pass per eye give the same pixels.
 
+## Temporal upscaling
+
+`render/temporal.*` draws each frame a part of a pixel off the last and blends it into the frames before it, into a picture
+as large as the frame or larger. It is not used by the 3D renderer above: an app draws its own frame into it. Per frame:
+
+1. `set_part(drawn, shown)` with dynamic resolution, then the frame into `color()` over `part()`, with `jittered()`'s views and
+   mip levels lowered by `bias()`. Linear color; alpha: the depth, reversed. Smoke or fog that is seen to move is laid onto it
+   and the alpha made negative there (`TemporalOptions::wafts`).
+2. `movers()`: what moved by itself, drawn once more, with where it was (`shaders/movers.frag`). What stands still needs nothing.
+3. `motion()`: space warp's motion and depth, from the same two pictures (`xr::Session::SpaceWarpTargets`).
+4. `resolve()`: the target. Its `over` draws onto that in the same pass; `sharpen` is AMD's RCAS; `lenses` (`render/lenses.*`,
+   from `xr::Session::lens_area`) leaves out what a headset's lenses do not show, `density` shades less towards the edges.
+
+`restart()` after a cut. Both eyes are drawn in one pass with `views` = 2 ([Multiview](#multiview)). Drawing less than
+all of it (`set_part`) needs the VR builds' SDL (render pass areas). The shaders are SPIR-V alone, so it is for Vulkan.
+
+`tests/test_temporal.cpp` compares it with a known pattern's true picture on the GPU. ✔ RTX 3060 Ti, 96 x 96 to 192 x 192,
+48 frames: the mean error of one frame is 0.070, of what is made of them 0.019 (moving 0.7 pixels a frame, 1.5x: 0.054 and 0.038).
+
 ## Fallback
 
 `GpuContext::create` returns nullptr, and the app logs it and continues
@@ -162,7 +181,7 @@ To regenerate after editing a shader:
 
 ```bash
 brew install glslang spirv-tools spirv-cross     # or the LunarG Vulkan SDK on Linux/Windows
-python3 src/render/shaders/compile_shaders.py
+python3 src/render/shaders/compile_shaders.py            # --vulkan: only VULKAN_SHADERS (render/temporal.*), without spirv-cross
 ```
 
 This writes `src/render/shaders/generated/model_{vert,clip_vert,frag,frag_plain,frag_filter,frag_resample,frag_fx}.h` (`model_clip_vert`
