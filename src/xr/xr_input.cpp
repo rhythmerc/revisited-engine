@@ -540,6 +540,13 @@ bool Session::wheel_held() const { return impl_->input.wheel_held; }
 
 float Session::grip(int hand) const { return hand == 0 || hand == 1 ? impl_->input.squeeze_v[hand] : 0.0f; }
 
+Session::Controls Session::controls(int hand) const {
+    if (hand != 0 && hand != 1) return {};
+    const Input& in = impl_->input;
+    return {in.stick_v[hand][0], in.stick_v[hand][1], in.click[hand], hand ? in.btn_a : in.btn_x, hand ? in.btn_b : in.btn_y,
+            hand == 0 && in.btn_menu};
+}
+
 float Session::wheel_turn() const {
     return impl_->input.wheel_held ? impl_->input.wheel_angle * 180.0f / kPi : 0.0f;
 }

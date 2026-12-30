@@ -304,6 +304,14 @@ public:
     float trigger(int hand) const;
     // How far a controller's grip is squeezed this frame (`hand` 0 left, 1 right), 0..1.
     float grip(int hand) const;
+    // A controller's stick and buttons this frame, for an app that takes the controllers as they are instead of as the virtual
+    // gamepad: the stick -1..1 (x right, y up), whether it is pressed, the lower and the upper button (A and B, X and Y), and
+    // the menu button (the left hand's; false for the right).
+    struct Controls {
+        float stick_x = 0, stick_y = 0;
+        bool stick = false, lower = false, upper = false, menu = false;
+    };
+    Controls controls(int hand) const;
     // Pictures shown in space, each a layer of its own over the eyes as the pointer's beam is (nothing covers it, space warp
     // never bends it): made once from `rgba`, w x h premultiplied RGBA bytes (SDL_PIXELFORMAT_ABGR8888). Its number, or -1.
     int add_picture(const void* rgba, int w, int h);
