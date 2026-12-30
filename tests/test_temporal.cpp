@@ -29,6 +29,8 @@ struct Setup {
     int views = 1;
     float moves = 0;           // of what is shown, pixels a frame
     float sharpen = 0;
+    enum { None, Anywhere, InPart } movers = None; // something else moves by itself, and where that is
+    float depth = 0.25f;       // reversed; 0: the sky
 };
 struct Errors { float one = 0, made = 0; int layers = 0; bool ran = false; };
 
@@ -52,7 +54,7 @@ Errors run(GpuContext& gpu, const Setup& s, int frames) {
         EyeViews views;
         views.count = s.views;
         at = float(f) * s.moves * 2 / float(s.shown);
-        for (Mat4& v : views.view_proj) v.at(0, 3) = at;
+        for (Mat4& v : views.view_proj) v.at(0, 3) = at, v.at(2, 3) = s.depth > 0 ? 0 : -1e-6f * float(f); // (as rounding has it: the sky a little below 0)
         const EyeViews off = temporal.jittered(views, options);
         const float jx = off.view_proj[0].at(0, 3), jy = off.view_proj[0].at(1, 3);
         auto* const px = static_cast<Uint16*>(SDL_MapGPUTransferBuffer(device, up, true));
@@ -62,7 +64,7 @@ Errors run(GpuContext& gpu, const Setup& s, int frames) {
             // (half floats of 0..1, normal ones: enough for these)
             const auto half = [](float x) { int e; const float man = std::frexp(x, &e); return Uint16((e + 14) << 10 | int((man * 2 - 1) * 1024)); };
             Uint16* const p = px + (r * n + c) * 4;
-            p[0] = p[1] = p[2] = half(v), p[3] = half(0.25f);
+            p[0] = p[1] = p[2] = half(v), p[3] = s.depth > 0 ? half(s.depth) : Uint16(0);
         }
         SDL_UnmapGPUTransferBuffer(device, up);
         SDL_GPUCommandBuffer* const cmd = SDL_AcquireGPUCommandBuffer(device);
@@ -73,7 +75,9 @@ Errors run(GpuContext& gpu, const Setup& s, int frames) {
             SDL_UploadToGPUTexture(copy, &from, &to, false);
         }
         SDL_EndGPUCopyPass(copy);
-        // (Depth 0.25 everywhere: identity views leave it as it is.)
+        // (One depth everywhere: identity views leave it as it is.)
+        const Ball ball{{0.4f, 0.4f, 0.5f}, 0.2f};
+        if (s.movers != Setup::None) temporal.movers(cmd, views, [](auto&&...) {}, s.movers == Setup::InPart ? std::span<const Ball>(&ball, 1) : std::span<const Ball>{});
         temporal.resolve(cmd, views, target, options);
         if (f + 1 == frames) {
             SDL_GPUCopyPass* const back = SDL_BeginGPUCopyPass(cmd);
@@ -136,7 +140,8 @@ TEST(temporal_gpu_nears_the_true_picture) {
         SKIP("no GPU that takes SPIR-V");
     }
     struct { const char* what; Setup setup; float least; } const all[] = {
-        {"as large as drawn", {128, 128}, 0.5f}, {"enlarged 2x", {96, 192}, 0.5f}, {"enlarged 1.5x, moving", {128, 192, 1, 0.7f}, 0.8f}, {"enlarged 2x, sharpened", {96, 192, 1, 0, 0.5f}, 0.6f},
+        {"as large as drawn", {128, 128}, 0.5f}, {"enlarged 2x", {96, 192}, 0.5f}, {"enlarged 1.5x, moving", {128, 192, 1, 0.7f}, 0.8f}, {"the same sky, as something moves", {128, 192, 1, 0.7f, 0, Setup::Anywhere, 0}, 0.8f}, {"and in a part of the view", {128, 192, 1, 0.7f, 0, Setup::InPart, 0}, 0.8f},
+        {"enlarged 2x, sharpened", {96, 192, 1, 0, 0.5f}, 0.6f},
 #ifdef SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VIEW_COUNT_NUMBER
         {"both eyes, enlarged 2x", {96, 192, 2}, 0.5f},
 #endif

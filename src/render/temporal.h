@@ -10,10 +10,13 @@
 
 #include "render/lenses.h"
 #include "render/math3d.h"
+#include "render/moving_parts.h"
 
 #include <SDL3/SDL_gpu.h>
 
 #include <functional>
+#include <span>
+#include <vector>
 
 namespace gt3r::render {
 
@@ -81,8 +84,10 @@ public:
     // picture (kMoved, and a kMovedDepth cleared to 0), with shaders/movers.frag or one that writes the same. `draw` gets the
     // pass with the fragment shader's sampler 0 (color()) and uniforms 0 bound, and the views now and in the last frame, neither
     // with jitter. It is not called in the first frame. Call this only if something moved.
+    // `where`: balls that hold all that is drawn (in either frame it is in). resolve() then has its dearer shader, by which what moves
+    // finds its way back, only there and where it was: a sixth of its time on an Adreno 740. None: all of the view is taken to move.
     using DrawMovers = std::function<void(SDL_GPURenderPass* pass, const EyeViews& now, const EyeViews& last)>;
-    void movers(SDL_GPUCommandBuffer* cmd, const EyeViews& views, const DrawMovers& draw);
+    void movers(SDL_GPUCommandBuffer* cmd, const EyeViews& views, const DrawMovers& draw, std::span<const Ball> where = {});
     // Space warp's pictures (xr::Session::SpaceWarpTargets) from color()'s depths, before resolve(): each texel's
     // movement since the last frame, of what is nearest in and around it, and its depth. No geometry is drawn again.
     void motion(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPUTexture* motion, SDL_GPUTexture* depth, SDL_GPUTextureFormat motion_format, SDL_GPUTextureFormat depth_format, int width, int height);
@@ -105,6 +110,8 @@ public:
     // (Lenses::kOutside from kInside on) at a depth nearer than all, nothing is drawn where no lens shows it. The caller releases it.
     static SDL_GPUShader* lenses_shader(GpuContext& gpu, int views);
     void restart() { valid_ = false; } // the history is of no use any more
+
+    float moving_share() const { return moving_share_; } // of the last resolve()'s view: what had that shader
 
     // Clip space of `now` -> of `last`, for what stands still (from the eye of `now`).
     static Mat4 between(const Mat4& now, const Mat4& last, const Vec3& eye);
@@ -129,6 +136,14 @@ private:
     float moved_before_[4] = {}; // and the last frame's
     EyeViews before_;
     bool valid_ = false;
+    std::vector<Ball> where_[2];         // of what moves: in this frame, in the last
+    std::vector<std::array<float, 4>> corners_; // what the buffer has
+    SDL_GPUBuffer* corners_buffer_ = nullptr;
+    SDL_GPUTransferBuffer* corners_up_ = nullptr;
+    Uint32 still_ = 0;                   // of the corners
+    float moving_share_ = 0;
+    static constexpr Uint32 kMostCorners = 6144;
+    void divide(SDL_GPUCommandBuffer* cmd, const EyeViews& views); // corners_
     float jitter_[2] = {}; // pixels
     unsigned step_ = 0;
 };

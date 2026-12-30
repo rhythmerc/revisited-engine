@@ -5,10 +5,9 @@
 // places and depths in full.
 // UPSCALE: the history and what is shown are larger than the frame. Each of their pixels takes the frame's samples around it,
 // where the jitter put them, and the new frame counts for less the farther its nearest sample is.
-// STILL: nothing moves by itself, nor did in the last frame. (That code costs an Adreno 740 0.8 ms of 5.3, both eyes at 2016 x 2112, even where it is skipped.)
+// STILL: nothing moves by itself here, nor did in the last frame (render/moving_parts.h). (That code costs an Adreno 740 0.8 ms of 5.3, both eyes at 2016 x 2112, even where it is skipped.)
 // The pictures are half floats, so nothing is lost as they are read in half precision.
 layout(location = 0) flat in int v_layer;
-layout(location = 1) in vec2 v_ndc;
 
 layout(set = 2, binding = 0) uniform mediump sampler2DArray u_color;   // linear; alpha: the depth (reversed: 0 nothing drawn); below 0: smoke or fog that is seen to move was laid over it
 layout(set = 2, binding = 1) uniform mediump sampler2DArray u_history; // square roots; alpha: its depth
@@ -77,6 +76,7 @@ mediump vec3 seen(vec3 c) { return to_ycc(sqrt(max(c, vec3(0.0)))); }
 
 void main() {
     const vec2 uv = gl_FragCoord.xy * size.zw;
+    const vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0); // (not from the corners: a small triangle's are rounded to a part of a pixel)
 #ifdef UPSCALE
     const highp vec2 from = uv * (part.zw - part.xy + 1.0) + up.xy;
     const ivec2 nearby = ivec2(floor(from)), here = nearby + ivec2(part.xy);
@@ -122,11 +122,11 @@ void main() {
         const float nearest = max(max(n.a, s.a), max(e.a, w.a));
         vec2 beside = vec2(0.0); // (and what moves is looked up there: here its picture may have nothing yet)
         if (nearest > depth * 1.1) depth = nearest, beside = n.a == nearest ? vec2(0, -1) : s.a == nearest ? vec2(0, 1) : e.a == nearest ? vec2(1, 0) : vec2(-1, 0);
-        const vec4 last = was_at[v_layer] * vec4(v_ndc, depth, 1.0);
+        const vec4 last = was_at[v_layer] * vec4(ndc, depth, 1.0);
         vec3 there = last.xyz / last.w;
         const vec3 stood = there;
 #ifndef STILL
-        if (movers.x > 0.0) there = moved_from(u_movers, movers, uv + beside / (part.zw - part.xy + 1.0), float(v_layer), vec3(v_ndc, depth), there);
+        if (movers.x > 0.0) there = moved_from(u_movers, movers, uv + beside / (part.zw - part.xy + 1.0), float(v_layer), vec3(ndc, depth), there);
 #endif
         const vec2 was = vec2(there.x, -there.y) * 0.5 + 0.5;
         if (last.w > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThanEqual(was, vec2(1.0)))) {
@@ -144,7 +144,8 @@ void main() {
                 // of the four depths may be, or all of them if the mover is seen through (the card's print over a hand). Only by movers:
                 // elsewhere all is as it was. Behind one that is still there, it goes on being seen through it.
                 const vec4 before_it = textureGather(u_left, vec3(clamp(was * left.xy, vec2(1.0), left.xy - 1.0) * left.zw, float(v_layer)), 3);
-                bool covered = any(greaterThan(abs(before_it), vec4((moves ? 1.03 : 1.02) * expected)));
+                // (Of the sky what is expected may come out a little below 0: nothing at all, 0, is not in front of that.)
+                bool covered = any(greaterThan(abs(before_it), vec4((moves ? 1.03 : 1.02) * max(expected, 0.0))));
                 // (That picture has only what was to be seen: solid, it was what this pixel showed, however near it lay. A thing on the floor left itself there.)
                 if (!moves && !covered && screen == 0.0 && any(greaterThan(before_it, vec4(0.0))))
                     covered = any(bvec4(uvec4(greaterThan(before_it, vec4(0.0))) * uvec4(lessThan(textureGather(u_left, vec3(clamp(was * left.xy, vec2(1.0), left.xy - 1.0) * left.zw, float(v_layer)), 2), vec4(1.5))))); // (else a screen)
