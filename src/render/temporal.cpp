@@ -64,6 +64,7 @@ SDL_GPURenderPass* Temporal::begin(SDL_GPUCommandBuffer* cmd, const SDL_GPUColor
 
 SDL_GPUGraphicsPipeline* Temporal::pipeline(SDL_GPUGraphicsPipelineCreateInfo info, [[maybe_unused]] bool coarse) const {
     info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.rasterizer_state.enable_depth_clip = true;
 #ifdef SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VIEW_COUNT_NUMBER
     if (views_ > 1) {
         info.props = SDL_CreateProperties();

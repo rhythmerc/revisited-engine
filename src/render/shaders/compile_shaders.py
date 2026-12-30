@@ -53,7 +53,7 @@ VULKAN_SHADERS = [("temporal_vert", "temporal.vert", []), ("temporal_vert_multiv
                   ("temporal_upscale_frag_corners", "temporal.frag", ["UPSCALE", "CORNERS"]),
                   ("temporal_upscale_frag_corners_history", "temporal.frag", ["UPSCALE", "CORNERS", "HISTORY_ALONE"]),
                   ("temporal_motion_frag", "temporal_motion.frag", []), ("temporal_sharpen_frag", "temporal_sharpen.frag", []),
-                  ("movers_frag", "movers.frag", []),
+                  ("movers_frag", "movers.frag", []), ("occlusion_frag", "occlusion.frag", []), ("occlusion_blur_frag", "occlusion_blur.frag", []),
                   ("lenses_vert", "lenses.vert", []), ("lenses_vert_multiview", "lenses.vert", ["MULTIVIEW"])]
 
 
