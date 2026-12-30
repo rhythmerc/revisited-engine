@@ -34,7 +34,7 @@ index 1f37c96d1..da5257c4e 100644
 +
 +/**
 + * Takes the times of the earliest timed command buffer not taken yet. Never
-+ * waits. (The last 16 are kept.)
++ * waits. (The last 64 are kept.)
 + *
 + * \param device a GPU context.
 + * \param tag the number given to SDL_TimeGPUCommandBuffer.
@@ -154,7 +154,7 @@ index c22c80505..3d6819a30 100644
  
  // Context
  
-+#define MAX_TIMED_COMMAND_BUFFERS 16
++#define MAX_TIMED_COMMAND_BUFFERS 64
 +
 +typedef struct VulkanTiming
 +{
