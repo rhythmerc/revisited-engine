@@ -29,20 +29,23 @@ public:
         float around = 0.75f, strength = 1; // meters, near the eye (twice that from 37 m on, and slowly more); 0..1
         float towards_light = 5;        // meters at most, and a quarter of the distance; 0: no contact shadows
     };
-    Occlusion(GpuContext& gpu, int width, int height); // of its own picture; throws std::runtime_error
+    // How one eye saw the frame: `view` from the world to what `projection` takes; `light`: towards it, in the view's directions.
+    struct Eye { Mat4 projection, view; Vec3 light; };
+    // `width` x `height`: of its own picture. `views`: 2 for both eyes in one pass (multiview), each in a layer of every picture; throws std::runtime_error
+    Occlusion(GpuContext& gpu, int width, int height, int views = 1);
     ~Occlusion();
     Occlusion(const Occlusion&) = delete;
     Occlusion& operator=(const Occlusion&) = delete;
-    // `depth`: `width` x `height`, reversed and without an end (0: nothing), to be sampled; `part` of it was drawn, with `projection`.
-    // `surfaces`: as large, or none; `view`: from the world to the view, for them. `light`: towards it, in the view's directions.
-    void make(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* depth, SDL_GPUTexture* surfaces, int width, int height, const SDL_Rect& part, const Mat4& projection, const Mat4& view, const Vec3& light, const Look& look);
+    // `depth`: `width` x `height`, reversed and without an end (0: nothing), to be sampled; `part` of it was drawn, as `eyes` say (one for each view).
+    // `surfaces`: as large, or none.
+    void make(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* depth, SDL_GPUTexture* surfaces, int width, int height, const SDL_Rect& part, const Eye* eyes, const Look& look);
     SDL_GPUTexture* picture() const { return picture_; }
     static constexpr int kPasses = 3;
     bool made() const { return made_; }
 
 private:
     SDL_GPUDevice* device_;
-    int w_, h_;
+    int w_, h_, views_;
     bool made_ = false;
     std::uint32_t frame_ = 0;
     SDL_GPUTexture *picture_ = nullptr, *between_ = nullptr;

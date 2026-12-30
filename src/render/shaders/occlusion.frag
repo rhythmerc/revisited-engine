@@ -1,26 +1,43 @@
 #version 450
+#ifdef MULTIVIEW // both eyes in one pass, each in a layer of its own
+#extension GL_EXT_multiview : require
+#define PICTURE sampler2DArray
+#define EYE gl_ViewIndex
+#define AT(uv) vec3(uv, float(gl_ViewIndex))
+#else
+#define PICTURE sampler2D
+#define EYE 0
+#define AT(uv) (uv)
+#endif
 // What stands close around a surface, from a depth picture (render/occlusion.h). r: how much of its surroundings is free (1: all);
 // g: how much of the light something close keeps away (0: nothing); b: the distance along the view, for whoever reads it (0: nothing is there);
 // a: where what is free lies, a direction in the world as in `surfaces` (0: not known).
 layout(location = 0) out vec4 o_near;
-layout(set = 2, binding = 0) uniform sampler2D depth_map; // reversed, without an end
-layout(set = 2, binding = 1) uniform sampler2D surfaces;  // what each is like: render/occlusion.h
+layout(set = 2, binding = 0) uniform PICTURE depth_map; // reversed, without an end
+layout(set = 2, binding = 1) uniform PICTURE surfaces;  // what each is like: render/occlusion.h
+struct Eye {
+    vec4 view_;     // the projection's 0, 5, 8 and 9
+    vec4 depth_;    // the projection's 10 and 14; how far to look round, meters; how strong that is
+    vec4 light_;    // towards it, in the view's directions; how far to look towards it, meters
+    vec4 world_[3]; // the world's axes in the view
+};
 layout(set = 3, binding = 0) uniform Block {
     vec4 part;      // of the picture: where the view begins, how large it is
     vec4 pixel;     // one of the output's, in the view's 0..1; one over the picture's size
-    vec4 view;      // the projection's 0, 5, 8 and 9
-    vec4 depth;     // the projection's 10 and 14; how far to look round, meters; how strong that is
-    vec4 light;     // towards it, in the view's directions; how far to look towards it, meters
     vec4 turn;      // changes with each frame; z: is there a picture of the surfaces
-    vec4 world[3];  // its axes in the view
+    Eye eyes[2];
 };
+#define view eyes[EYE].view_
+#define depth eyes[EYE].depth_
+#define light eyes[EYE].light_
+#define world eyes[EYE].world_
 vec2 middle(vec2 uv) { return ((floor((part.xy + clamp(uv, 0.0, 1.0) * part.zw) / pixel.zw) + 0.5) * pixel.zw - part.xy) / part.zw; } // of the depth picture's pixel there: its depth is that place's
 float far_of(vec2 uv) {
-    const float d = textureLod(depth_map, part.xy + clamp(uv, 0.0, 1.0) * part.zw, 0.0).r;
+    const float d = textureLod(depth_map, AT(part.xy + clamp(uv, 0.0, 1.0) * part.zw), 0.0).r;
     return d <= 0.0 ? 1e6 : depth.y / (d + depth.x);
 }
 float nearest_of(vec2 uv) { // of the four round it: thin things have no gaps
-    const vec4 d = textureGather(depth_map, part.xy + clamp(uv, 0.0, 1.0) * part.zw);
+    const vec4 d = textureGather(depth_map, AT(part.xy + clamp(uv, 0.0, 1.0) * part.zw));
     const float m = max(max(d.x, d.y), max(d.z, d.w));
     return m <= 0.0 ? 1e6 : depth.y / (m + depth.x);
 }
@@ -28,7 +45,7 @@ vec3 place(vec2 uv, float far) { return vec3((vec2(uv.x, 1.0 - uv.y) * 2.0 - 1.0
 vec2 seen_at(vec3 p) { const vec2 c = (view.xy * p.xy + view.zw * p.z) / -p.z; return vec2(c.x, -c.y) * 0.5 + 0.5; }
 int code_of(vec2 uv) { // less than 0: not known
     if (turn.z == 0.0) return -1;
-    const uint h = packHalf2x16(vec2(textureLod(surfaces, part.xy + clamp(uv, 0.0, 1.0) * part.zw, 0.0).r, 0.0));
+    const uint h = packHalf2x16(vec2(textureLod(surfaces, AT(part.xy + clamp(uv, 0.0, 1.0) * part.zw), 0.0).r, 0.0));
     return int(h & 32767u) - 1024 + ((h & 32768u) != 0u ? 30720 : 0);
 }
 float thin_of(int code) { return code < 0 ? 0.0 : float(code / 7569) / 7.0; }

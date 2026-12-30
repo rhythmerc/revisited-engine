@@ -971,7 +971,8 @@ std::vector<std::array<float, 2>> Session::lens_area(int eye) const {
 void Session::poll() {
     Impl& x = *impl_;
     auto ev = xr_init<XrEventDataBuffer>(XR_TYPE_EVENT_DATA_BUFFER);
-    while (x.xrPollEvent(x.instance, &ev) == XR_SUCCESS) {
+    XrResult polled;
+    while ((polled = x.xrPollEvent(x.instance, &ev)) == XR_SUCCESS) {
         switch (ev.type) {
         case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
             const auto& e = *reinterpret_cast<const XrEventDataSessionStateChanged*>(&ev);
@@ -1044,6 +1045,10 @@ void Session::poll() {
             break;
         }
         ev = xr_init<XrEventDataBuffer>(XR_TYPE_EVENT_DATA_BUFFER);
+    }
+    if (polled == XR_ERROR_INSTANCE_LOST || polled == XR_ERROR_RUNTIME_FAILURE) { // the runtime is gone
+        x.running = false;
+        x.exit = true;
     }
 }
 
