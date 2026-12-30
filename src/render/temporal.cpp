@@ -44,15 +44,17 @@ SDL_GPUShader* shader(GpuContext& gpu, const ShaderCode& code, bool vertex, Uint
     return s;
 }
 SDL_GPUShader* all_shader(GpuContext& gpu, int views) { return shader(gpu, views > 1 ? TEMPORAL_SHADER(temporal_vert_multiview) : TEMPORAL_SHADER(temporal_vert), true, 0, 0); }
-SDL_GPUShader* lenses_shader(GpuContext& gpu, int views) { return shader(gpu, views > 1 ? TEMPORAL_SHADER(lenses_vert_multiview) : TEMPORAL_SHADER(lenses_vert), true, 0, 1); }
+SDL_GPUShader* outline_shader(GpuContext& gpu, int views) { return shader(gpu, views > 1 ? TEMPORAL_SHADER(lenses_vert_multiview) : TEMPORAL_SHADER(lenses_vert), true, 0, 1); }
 
-// With a pipeline of lenses_shader's: all of the view, or what there is to be seen of it.
+// With a pipeline of outline_shader's: all of the view, or what there is to be seen of it.
 void draw_lenses(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Lenses::Numbers& of) {
     SDL_PushGPUVertexUniformData(cmd, 0, &of, sizeof of);
     SDL_DrawGPUPrimitives(pass, of.how[0] > 0 ? Lenses::kInside : 3, 1, 0, 0);
 }
 
 } // namespace
+
+SDL_GPUShader* Temporal::lenses_shader(GpuContext& gpu, int views) { return outline_shader(gpu, views); }
 
 // (Passes and pipelines for as many views as this was made for.)
 SDL_GPURenderPass* Temporal::begin(SDL_GPUCommandBuffer* cmd, const SDL_GPUColorTargetInfo* colors, Uint32 count, const SDL_GPUDepthStencilTargetInfo* depth) const {
@@ -101,7 +103,7 @@ Temporal::Temporal(GpuContext& gpu, SDL_GPUTextureFormat target, bool srgb, int 
     linear_ = SDL_CreateGPUSampler(device, &si);
     if (!point_ || !linear_) fail("a sampler");
 
-    SDL_GPUShader *const all = all_shader(gpu, views_), *const seen = lenses_shader(gpu, views_);
+    SDL_GPUShader *const all = all_shader(gpu, views_), *const seen = outline_shader(gpu, views_);
     const auto make = [&](SDL_GPUShader* vs, const ShaderCode& code, Uint32 pictures, std::initializer_list<SDL_GPUTextureFormat> formats, bool coarse = false) {
         SDL_GPUShader* const fs = shader(gpu, code, false, pictures, 1);
         SDL_GPUColorTargetDescription targets[2] = {};

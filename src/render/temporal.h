@@ -101,6 +101,9 @@ public:
     std::function<bool(SDL_GPUCommandBuffer*)> density;
     // What of the view the lenses show: only so much is worked out in resolve(), the rest is black. (Not with RCAS, which has a pass of its own.)
     Lenses::Numbers lenses;
+    // lenses.vert for a renderer's own passes, for as many views (uniforms 0: Lenses::Numbers): with what is around the outline
+    // (Lenses::kOutside from kInside on) at a depth nearer than all, nothing is drawn where no lens shows it. The caller releases it.
+    static SDL_GPUShader* lenses_shader(GpuContext& gpu, int views);
     void restart() { valid_ = false; } // the history is of no use any more
 
     // Clip space of `now` -> of `last`, for what stands still (from the eye of `now`).
