@@ -1,0 +1,170 @@
+Fragment density maps of the application's own (needs sdl-main-gpu-xr-foveation.patch and those after it):
+- SDL_PROP_GPU_TEXTURE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN makes a texture one, and SDL_UseGPUXRFragmentDensityMap takes
+  it: for passes into pictures that are not the runtime's, or into a part of one.
+- SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_TEXEL_NUMBER says how many pixels a texel of it stands for.
+- Rendering into images that are not subsampled is enabled where the device has the feature.
+
+diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
+index 08fc3e1..e51076f 100644
+--- a/include/SDL3/SDL_gpu.h
++++ b/include/SDL3/SDL_gpu.h
+@@ -2629,6 +2629,14 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
+ #define SDL_PROP_GPU_DEVICE_NAME_STRING               "SDL.gpu.device.name"
+ #define SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER          "SDL.gpu.device.max_views"
+ #define SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN "SDL.gpu.device.fragment_density_map"
++
++/**
++ * How many pixels, across and down, a texel of a fragment density map stands
++ * for at least: a power of two.
++ *
++ * \since This property is available in the density maps patch.
++ */
++#define SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_TEXEL_NUMBER "SDL.gpu.device.fragment_density_texel"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING        "SDL.gpu.device.driver_name"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING     "SDL.gpu.device.driver_version"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING        "SDL.gpu.device.driver_info"
+@@ -2912,6 +2920,20 @@ extern SDL_DECLSPEC SDL_GPUGraphicsPipeline * SDLCALL SDL_CreateGPUGraphicsPipel
+  */
+ #define SDL_PROP_GPU_TEXTURE_CREATE_DEPTH_INPUT_BOOLEAN "SDL.gpu.texture.create.depth_input"
+ 
++/**
++ * True for a texture that is a fragment density map of the application's own
++ * (SDL_UseGPUXRFragmentDensityMap takes it as it takes an XR swapchain image):
++ * R8G8_UNORM, how much of the fragments are shaded across and down (255: all),
++ * a texel for SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_TEXEL_NUMBER pixels of the
++ * pass's targets, a layer a view, usage SDL_GPU_TEXTUREUSAGE_SAMPLER. The
++ * device may read it when the pass is recorded: what is uploaded to it must be
++ * done by then (a fence). Only on a device whose
++ * SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN is true.
++ *
++ * \since This property is available in the density maps patch.
++ */
++#define SDL_PROP_GPU_TEXTURE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN "SDL.gpu.texture.create.fragment_density_map"
++
+ /**
+  * True for a graphics pipeline bound in render passes shaded at the density of
+  * a fragment density map (SDL_UseGPUXRFragmentDensityMap); such passes bind
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index b188b64..d04c4f3 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -660,6 +660,7 @@ struct VulkanTexture
+     // An XR swapchain image's fragment density map from the runtime (XR_FB_foveation_vulkan), or NULL: owned here.
+     // Only fullView is made (all its layers); it stays in VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT.
+     VulkanTextureContainer *densityMap;
++    bool isDensityMap; // one of the application's own (SDL_PROP_GPU_TEXTURE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN)
+ };
+ 
+ struct VulkanTextureContainer
+@@ -699,7 +700,8 @@ typedef enum VulkanTextureUsageMode
+     VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ_WRITE,
+     VULKAN_TEXTURE_USAGE_MODE_COLOR_ATTACHMENT,
+     VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_ATTACHMENT,
+-    VULKAN_TEXTURE_USAGE_MODE_PRESENT
++    VULKAN_TEXTURE_USAGE_MODE_PRESENT,
++    VULKAN_TEXTURE_USAGE_MODE_DENSITY_MAP
+ } VulkanTextureUsageMode;
+ 
+ typedef enum VulkanUniformBufferStage
+@@ -2867,6 +2869,10 @@ static void VULKAN_INTERNAL_TextureMemoryBarrier(
+         srcStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+         memoryBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+         memoryBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++    } else if (sourceUsageMode == VULKAN_TEXTURE_USAGE_MODE_DENSITY_MAP) {
++        srcStages = VK_PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT_EXT;
++        memoryBarrier.srcAccessMask = 0;
++        memoryBarrier.oldLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+     } else {
+         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Unrecognized texture source barrier type!");
+         return;
+@@ -2908,6 +2914,10 @@ static void VULKAN_INTERNAL_TextureMemoryBarrier(
+         dstStages = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+         memoryBarrier.dstAccessMask = 0;
+         memoryBarrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++    } else if (destinationUsageMode == VULKAN_TEXTURE_USAGE_MODE_DENSITY_MAP) {
++        dstStages = VK_PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT_EXT;
++        memoryBarrier.dstAccessMask = VK_ACCESS_FRAGMENT_DENSITY_MAP_READ_BIT_EXT;
++        memoryBarrier.newLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+     } else {
+         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Unrecognized texture destination barrier type!");
+         return;
+@@ -3016,7 +3026,9 @@ static VulkanTextureUsageMode VULKAN_INTERNAL_DefaultTextureUsageMode(
+     // NOTE: order matters here!
+     // NOTE: graphics storage bits and sampler bit are mutually exclusive!
+ 
+-    if (texture->usage & SDL_GPU_TEXTUREUSAGE_SAMPLER) {
++    if (texture->isDensityMap) {
++        return VULKAN_TEXTURE_USAGE_MODE_DENSITY_MAP;
++    } else if (texture->usage & SDL_GPU_TEXTUREUSAGE_SAMPLER) {
+         return VULKAN_TEXTURE_USAGE_MODE_SAMPLER;
+     } else if (texture->usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ) {
+         return VULKAN_TEXTURE_USAGE_MODE_GRAPHICS_STORAGE_READ;
+@@ -3280,6 +3292,9 @@ static void VULKAN_INTERNAL_DestroyTexture(
+     }
+ 
+     if (texture->fullView) {
++        if (texture->isDensityMap) {
++            VULKAN_INTERNAL_RemoveFramebuffersContainingView(renderer, texture->fullView);
++        }
+         renderer->vkDestroyImageView(
+             renderer->logicalDevice,
+             texture->fullView,
+@@ -6092,6 +6107,10 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
+                              SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ)) {
+         vkUsageFlags |= VK_IMAGE_USAGE_SAMPLED_BIT;
+     }
++    if (renderer->fragmentDensityMapEnabled && SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN, false)) {
++        texture->isDensityMap = true;
++        vkUsageFlags |= VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT;
++    }
+     if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
+         vkUsageFlags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+     }
+@@ -8940,6 +8959,11 @@ static bool VULKAN_UseXRFragmentDensityMap(
+     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+     VulkanTextureContainer *container = (VulkanTextureContainer *)xrImage;
+     VulkanTextureContainer *densityMap = container ? container->activeTexture->densityMap : NULL;
++    if (container && container->activeTexture->isDensityMap) { // (one of the application's own)
++        VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, container->activeTexture);
++        vulkanCommandBuffer->nextDensityMap = container->activeTexture;
++        return true;
++    }
+     if (densityMap == NULL) {
+         SET_STRING_ERROR_AND_RETURN("This texture is not an XR swapchain image with a fragment density map", false);
+     }
+@@ -13508,6 +13532,17 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+         SDL_zero(densityMapFeatures);
+         densityMapFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT;
+         densityMapFeatures.fragmentDensityMap = VK_TRUE;
++        if (renderer->vkGetPhysicalDeviceFeatures2) { // passes into images that are not subsampled, where the device has it
++            VkPhysicalDeviceFragmentDensityMapFeaturesEXT has;
++            VkPhysicalDeviceFeatures2 all;
++            SDL_zero(has);
++            SDL_zero(all);
++            has.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT;
++            all.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++            all.pNext = &has;
++            renderer->vkGetPhysicalDeviceFeatures2(renderer->physicalDevice, &all);
++            densityMapFeatures.fragmentDensityMapNonSubsampledImages = has.fragmentDensityMapNonSubsampledImages;
++        }
+         VkBaseOutStructure *last = (VkBaseOutStructure *)&deviceCreateInfo;
+         while (last->pNext != NULL) {
+             last = last->pNext;
+@@ -14334,6 +14369,17 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+     SDL_SetNumberProperty(renderer->props, SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER, renderer->multiviewEnabled ? VULKAN_MAX_VIEWS : 1);
+     renderer->fragmentDensityMapEnabled = renderer->supports.EXT_fragment_density_map != 0;
+     SDL_SetBooleanProperty(renderer->props, SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN, renderer->fragmentDensityMapEnabled);
++    if (renderer->fragmentDensityMapEnabled && renderer->vkGetPhysicalDeviceProperties2KHR) {
++        VkPhysicalDeviceFragmentDensityMapPropertiesEXT densityProperties;
++        VkPhysicalDeviceProperties2KHR deviceProperties;
++        SDL_zero(densityProperties);
++        SDL_zero(deviceProperties);
++        densityProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_PROPERTIES_EXT;
++        deviceProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR;
++        deviceProperties.pNext = &densityProperties;
++        renderer->vkGetPhysicalDeviceProperties2KHR(renderer->physicalDevice, &deviceProperties);
++        SDL_SetNumberProperty(renderer->props, SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_TEXEL_NUMBER, SDL_max(densityProperties.minFragmentDensityTexelSize.width, densityProperties.minFragmentDensityTexelSize.height));
++    }
+ 
+     // Record device name
+     const char *deviceName = renderer->physicalDeviceProperties.properties.deviceName;

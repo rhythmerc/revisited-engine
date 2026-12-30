@@ -118,6 +118,17 @@ changes). The game makes the pipelines that draw into it with
 its passes (multiview), which hands SDL the acquired image's map (`SDL_UseGPUXRFragmentDensityMap`;
 `cmake/patches/sdl-main-gpu-xr-foveation.patch`).
 
+Those maps are for the whole of the runtime's images. Where a frame is drawn into another picture, or into a part of one
+(dynamic resolution), `render/density.h` makes maps that follow the part: `DensityMaps::use(cmd, part, eyes, fovea)` before
+the pass, with what each eye sees (tangents) and how far out the density falls. The pipelines are made as above. A map is
+made when a part, view or level is new, and waited for (the device may read it while a pass is recorded), so a resolution
+that changes should change in steps (`cmake/patches/sdl-main-gpu-density-maps.patch`).
+
+**Dynamic resolution.** `render/dynamic_resolution.h` says how large the eyes are drawn so that frames keep up, from each frame's
+own GPU time (`render/gpu_timer.h`) and the size it was drawn at. It is for an app whose size may change at any frame at no
+cost: `Temporal::set_part` with `Session::set_drawn_size`. `set_most` gives the largest and the least size, `set_fixed` how much
+of a frame does not go with the pixels, `drawn()` a frame's time as it comes, `frame()` each frame.
+
 **Space warp.** With `[vr] space_warp` on and the runtime having `XR_FB_space_warp`, a frame drawn into the eye array
 may come with its motion vectors and depth: `Session::space_warp_targets(z0, z1)` acquires an RGBA16F image and a depth
 image of two layers each at the runtime's recommended size (`XrSystemSpaceWarpPropertiesFB`; the Quest 3's is
