@@ -117,6 +117,19 @@ as large as the frame or larger. It is not used by the 3D renderer above: an app
 4. `resolve()`: the target. Its `over` draws onto that in the same pass; `sharpen` is AMD's RCAS; `lenses` (`render/lenses.*`,
    from `xr::Session::lens_area`) leaves out what a headset's lenses do not show, `density` shades less towards the edges.
 
+An app that lays sparks into its frame wants `TemporalOptions::laid_goes` (the default: they leave no trails); one that lays only
+smoke and fog there turns it off, as their faint edges, which come and go with the jitter, flicker with it.
+
+What an app lays over the picture can go in with `resolve()`'s own pass, which on tiled GPUs is cheaper than a draw over the whole view after it:
+
+- It writes `temporal_added.glsl`: `bool adds_to_frame()`, `vec3 onto_frame(vec3 c, ivec2 at)` (onto each of the frame's samples, before they
+  are blended with the history), `mediump vec3 onto_shown(mediump vec3 light, highp vec2 uv, highp float depth)` (onto what is shown, not into
+  the history). Its samplers start at set 2, binding 4; its uniforms are set 3, binding 1; `u_color`, `part` and `v_layer` are the pass's.
+- `compile_shaders.py --added FOLDER NAMESPACE HEADER` compiles the pass with it into a header with the table `temporal_added`. The header holds a
+  hash of the engine's sources: after a change to those it does not build until it is made again.
+- `set_added(NAMESPACE::temporal_added, pictures)` once, then a `TemporalAdded` with each `resolve()`. Its `frame` puts another picture in
+  `color()`'s place. With `sharpen` it is not used: draw it in `over`.
+
 `restart()` after a cut. Both eyes are drawn in one pass with `views` = 2 ([Multiview](#multiview)). Drawing less than
 all of it (`set_part`) needs the VR builds' SDL (render pass areas). The shaders are SPIR-V alone, so it is for Vulkan.
 

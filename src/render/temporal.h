@@ -14,6 +14,8 @@
 
 #include <SDL3/SDL_gpu.h>
 
+#include <array>
+#include <cstddef>
 #include <functional>
 #include <span>
 #include <vector>
@@ -21,6 +23,7 @@
 namespace gt3r::render {
 
 class GpuContext;
+struct ShaderCode;
 
 struct EyeViews {
     Mat4 view_proj[2]; // world -> clip, depth reversed
@@ -47,9 +50,20 @@ struct TemporalOptions {
     // Where smoke is (color()'s alpha below 0): before the point, how many times `blend` the new frame counts; after it,
     // how much of the trust in the same surface stays (none: smoke showed the frame's own pixels; all: jets of steam were a blur).
     float wafts = 2.35f;
+    // Where something was laid in the last frame and nothing is now, nothing is left of that trust: sparks drawn into the frame leave no trails. For an
+    // app that lays only smoke and fog there: false. The faint edges of those come and go with the jitter, and flickered (✔ about twice as much).
+    bool laid_goes = true;
     bool coarse_edges = false; // resolve() shades fewer pixels towards the view's edges, as the frame's pass does (`density`)
     bool corners = false;      // enlarging: nine of the frame's samples for each pixel, not five
     bool sharp = true;         // the history read with a Catmull-Rom filter, else bilinear
+};
+
+// What an app lays onto the frame's samples, or onto what is shown, inside Temporal::resolve()'s pass, with code of its own (set_added).
+struct TemporalAdded {
+    bool is = false;                                        // that code is used in this frame (not with RCAS: then draw `over`)
+    std::span<const SDL_GPUTextureSamplerBinding> pictures; // its samplers, as many as set_added was told: set 2, from binding 4 on
+    std::span<const std::byte> numbers;                     // its uniforms: set 3, binding 1
+    SDL_GPUTexture* frame = nullptr;                        // the frame with more laid on it than color() has, as large and in the same place: used instead
 };
 
 class Temporal {
@@ -101,7 +115,10 @@ public:
         float part[4], one[4]; // where in it the frame is: top left, size; one over the size of what is shown
     };
     using DrawOver = std::function<void(SDL_GPURenderPass* pass, const Shown& on)>;
-    void resolve(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPUTexture* target, const TemporalOptions& options, const DrawOver& over = {});
+    void resolve(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPUTexture* target, const TemporalOptions& options, const DrawOver& over = {}, const TemporalAdded& added = {});
+    // Makes the pipelines for that: `shaders` is `temporal_added` of the header compile_shaders.py --added writes. Takes a while; once, before the first such frame.
+    void set_added(const ShaderCode (&shaders)[2][3], Uint32 pictures);
+    bool has_added() const { return added_[0][0][0] != nullptr; }
     // Has the next pass shaded by a density map for all of resolve()'s target (xr::Session::use_foveation), if it can.
     std::function<bool(SDL_GPUCommandBuffer*)> density;
     // What of the view the lenses show: only so much is worked out in resolve(), the rest is black. (Not with RCAS, which has a pass of its own.)
@@ -119,6 +136,8 @@ public:
 private:
     SDL_GPURenderPass* begin(SDL_GPUCommandBuffer* cmd, const SDL_GPUColorTargetInfo* colors, Uint32 count, const SDL_GPUDepthStencilTargetInfo* depth) const;
     SDL_GPUGraphicsPipeline* pipeline(SDL_GPUGraphicsPipelineCreateInfo info, bool coarse) const;
+    SDL_GPUGraphicsPipeline* pass_pipeline(SDL_GPUShader* vertex, bool parts, const ShaderCode& code, Uint32 pictures, Uint32 uniforms, std::span<const SDL_GPUTextureFormat> formats, bool coarse) const; // parts: `vertex` takes corners_
+    SDL_GPUShader* parts_shader() const;
 
     GpuContext& gpu_;
     SDL_GPUTextureFormat target_;
@@ -128,6 +147,8 @@ private:
     int part_w_, part_h_, shown_w_, shown_h_, before_w_, before_h_; // drawn, shown, and shown by the last frame
     // By whether a density map is used; whether anything moves; and: as large as drawn; enlarged; enlarged of nine samples.
     SDL_GPUGraphicsPipeline *pipeline_[2][2][3] = {}, *history_alone_[2][3] = {};
+    SDL_GPUGraphicsPipeline* added_[2][2][3] = {}; // as pipeline_, with the app's code
+    Uint32 added_pictures_ = 0;
     SDL_GPUGraphicsPipeline *sharpen_ = nullptr, *motion_ = nullptr;
     SDL_GPUSampler *point_ = nullptr, *linear_ = nullptr;
     SDL_GPUTexture *color_ = nullptr, *history_[2] = {};

@@ -93,6 +93,34 @@ SDL_GPUGraphicsPipeline* Temporal::pipeline(SDL_GPUGraphicsPipelineCreateInfo in
     return p;
 }
 
+SDL_GPUShader* Temporal::parts_shader() const { return shader(gpu_, views_ > 1 ? TEMPORAL_SHADER(parts_vert_multiview) : TEMPORAL_SHADER(parts_vert), true, 0, 0); }
+
+SDL_GPUGraphicsPipeline* Temporal::pass_pipeline(SDL_GPUShader* vertex, bool parts, const ShaderCode& code, Uint32 pictures, Uint32 uniforms, std::span<const SDL_GPUTextureFormat> formats, bool coarse) const {
+    SDL_GPUShader* const fs = shader(gpu_, code, false, pictures, uniforms);
+    SDL_GPUColorTargetDescription targets[2] = {};
+    Uint32 count = 0;
+    for (const SDL_GPUTextureFormat f : formats) targets[count++].format = f;
+    SDL_GPUGraphicsPipelineCreateInfo info{};
+    info.vertex_shader = vertex, info.fragment_shader = fs;
+    const SDL_GPUVertexBufferDescription buffer{0, 16, SDL_GPU_VERTEXINPUTRATE_VERTEX, 0};
+    const SDL_GPUVertexAttribute place{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 0};
+    if (parts) info.vertex_input_state = {&buffer, 1, &place, 1};
+    info.target_info.color_target_descriptions = targets, info.target_info.num_color_targets = count;
+    SDL_GPUGraphicsPipeline* const p = pipeline(info, coarse);
+    SDL_ReleaseGPUShader(gpu_.device(), fs);
+    return p;
+}
+
+void Temporal::set_added(const ShaderCode (&shaders)[2][3], Uint32 pictures) {
+    for (auto& kind : added_) for (auto& way : kind) for (SDL_GPUGraphicsPipeline*& p : way) if (p) SDL_ReleaseGPUGraphicsPipeline(gpu_.device(), std::exchange(p, nullptr));
+    added_pictures_ = pictures;
+    SDL_GPUShader* const seen = parts_shader();
+    const SDL_GPUTextureFormat formats[2] = {target_, kColor};
+    for (int coarse = 0; coarse <= int(foveated_); coarse++) for (int moves = 0; moves < 2; moves++) for (int k = 0; k < 3; k++)
+        added_[coarse][moves][k] = pass_pipeline(seen, true, shaders[moves][k], 4 + pictures, 2, formats, coarse);
+    SDL_ReleaseGPUShader(gpu_.device(), seen);
+}
+
 Temporal::Temporal(GpuContext& gpu, SDL_GPUTextureFormat target, bool srgb, int views, int width, int height, bool whole_movement, [[maybe_unused]] bool foveated)
     : gpu_(gpu), target_(target), srgb_(srgb), views_(views), w_(width), h_(height), moved_by_(whole_movement ? 1 : 2), part_w_(width), part_h_(height), shown_w_(width), shown_h_(height), before_w_(width), before_h_(height) {
 #ifdef SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_FRAGMENT_DENSITY_MAP_BOOLEAN
@@ -117,21 +145,9 @@ Temporal::Temporal(GpuContext& gpu, SDL_GPUTextureFormat target, bool srgb, int 
     const SDL_GPUTransferBufferCreateInfo ui{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, kMostCorners * 16, 0};
     if (!(corners_buffer_ = SDL_CreateGPUBuffer(device, &bi)) || !(corners_up_ = SDL_CreateGPUTransferBuffer(device, &ui))) fail("a buffer");
 
-    SDL_GPUShader *const all = all_shader(gpu, views_), *const seen = shader(gpu, views_ > 1 ? TEMPORAL_SHADER(parts_vert_multiview) : TEMPORAL_SHADER(parts_vert), true, 0, 0);
+    SDL_GPUShader *const all = all_shader(gpu, views_), *const seen = parts_shader();
     const auto make = [&](SDL_GPUShader* vs, const ShaderCode& code, Uint32 pictures, std::initializer_list<SDL_GPUTextureFormat> formats, bool coarse = false) {
-        SDL_GPUShader* const fs = shader(gpu, code, false, pictures, 1);
-        SDL_GPUColorTargetDescription targets[2] = {};
-        Uint32 count = 0;
-        for (const SDL_GPUTextureFormat f : formats) targets[count++].format = f;
-        SDL_GPUGraphicsPipelineCreateInfo info{};
-        info.vertex_shader = vs, info.fragment_shader = fs;
-        const SDL_GPUVertexBufferDescription buffer{0, 16, SDL_GPU_VERTEXINPUTRATE_VERTEX, 0};
-        const SDL_GPUVertexAttribute place{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 0};
-        if (vs == seen) info.vertex_input_state = {&buffer, 1, &place, 1};
-        info.target_info.color_target_descriptions = targets, info.target_info.num_color_targets = count;
-        SDL_GPUGraphicsPipeline* const p = pipeline(info, coarse);
-        SDL_ReleaseGPUShader(device, fs);
-        return p;
+        return pass_pipeline(vs, vs == seen, code, pictures, 1, {formats.begin(), formats.size()}, coarse);
     };
     const ShaderCode ways[2][3] = {{TEMPORAL_SHADER(temporal_frag_still), TEMPORAL_SHADER(temporal_upscale_frag_still), TEMPORAL_SHADER(temporal_upscale_frag_corners_still)},
                                    {TEMPORAL_SHADER(temporal_frag), TEMPORAL_SHADER(temporal_upscale_frag), TEMPORAL_SHADER(temporal_upscale_frag_corners)}};
@@ -152,6 +168,7 @@ Temporal::~Temporal() {
     for (SDL_GPUTexture* t : {color_, history_[0], history_[1], moved_[0], moved_[1], moved_depth_}) if (t) SDL_ReleaseGPUTexture(device, t);
     for (SDL_GPUSampler* s : {point_, linear_}) if (s) SDL_ReleaseGPUSampler(device, s);
     SDL_ReleaseGPUBuffer(device, corners_buffer_), SDL_ReleaseGPUTransferBuffer(device, corners_up_);
+    for (const auto& kind : added_) for (const auto& way : kind) for (SDL_GPUGraphicsPipeline* p : way) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
     for (const auto& kind : pipeline_) for (const auto& way : kind) for (SDL_GPUGraphicsPipeline* p : way) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
     for (const auto& way : history_alone_) for (SDL_GPUGraphicsPipeline* p : way) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
     for (SDL_GPUGraphicsPipeline* p : {sharpen_, motion_}) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
@@ -319,9 +336,10 @@ void Temporal::divide(SDL_GPUCommandBuffer* cmd, const EyeViews& views) {
     SDL_EndGPUCopyPass(copy);
 }
 
-void Temporal::resolve(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPUTexture* target, const TemporalOptions& options, const DrawOver& over) {
+void Temporal::resolve(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPUTexture* target, const TemporalOptions& options, const DrawOver& over, const TemporalAdded& added) {
     const int next = 1 - last_;
-    const bool sharpening = options.sharpen > 0, less = lenses.how[0] > 0;
+    const bool sharpening = options.sharpen > 0, less = lenses.how[0] > 0, adds = added.is && !sharpening;
+    if (adds && (!has_added() || added.pictures.size() != added_pictures_)) throw std::runtime_error("temporal antialiasing: what is added is not what set_added was told");
     divide(cmd, views);
     const auto start = [&](std::initializer_list<SDL_GPUTexture*> textures) {
         SDL_GPUColorTargetInfo targets[2] = {};
@@ -362,23 +380,27 @@ void Temporal::resolve(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPU
         std::memcpy(u.was_at[v], &m, sizeof u.was_at[v]);
     }
     const float size[4] = {float(shown_w_), float(shown_h_), 1 / float(shown_w_), 1 / float(shown_h_)}, up[4] = {jitter_[0], jitter_[1], options.fall, options.up_near};
-    const float share[4] = {options.blend, options.fresh, valid_ ? 1.0f : 0.0f, srgb_ ? 1.0f : 0.0f}, reach[4] = {options.trusted, options.clamp, options.floor, options.sharp ? 1.0f : 0.0f};
+    const float share[4] = {options.blend, options.fresh, !valid_ ? 0.0f : options.laid_goes ? 1.0f : 2.0f, srgb_ ? 1.0f : 0.0f}, reach[4] = {options.trusted, options.clamp, options.floor, options.sharp ? 1.0f : 0.0f};
     const float moving[4] = {options.moving, 1 / std::max(options.speed, 1e-3f), options.wafts, options.keep};
     std::memcpy(u.up, up, sizeof up);
     std::memcpy(u.size, size, sizeof size);
     std::memcpy(u.share, share, sizeof share);
     std::memcpy(u.reach, reach, sizeof reach);
     std::memcpy(u.motion, moving, sizeof moving);
-    const SDL_GPUTextureSamplerBinding pictures[4] = {{color_, point_}, {history_[last_], linear_}, {moved_[last_], point_}, {moved_[next], point_}};
+    const SDL_GPUTextureSamplerBinding pictures[4] = {{added.frame ? added.frame : color_, point_}, {history_[last_], linear_}, {moved_[last_], point_}, {moved_[next], point_}};
     SDL_BindGPUFragmentSamplers(pass, 0, pictures, 4);
     SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
+    if (adds) {
+        if (!added.pictures.empty()) SDL_BindGPUFragmentSamplers(pass, 4, added.pictures.data(), Uint32(added.pictures.size()));
+        SDL_PushGPUFragmentUniformData(cmd, 1, added.numbers.data(), Uint32(added.numbers.size()));
+    }
     const SDL_GPUBufferBinding corners{corners_buffer_, 0};
     SDL_BindGPUVertexBuffers(pass, 0, &corners, 1);
     const Uint32 count = Uint32(corners_.size());
     for (const int moves : {0, 1}) {
         const Uint32 first = moves ? still_ : 0, some = (moves ? count : still_) - first;
         if (!some) continue;
-        SDL_BindGPUGraphicsPipeline(pass, (sharpening ? history_alone_ : pipeline_[coarse])[moves][!upscales() ? 0 : options.corners ? 2 : 1]);
+        SDL_BindGPUGraphicsPipeline(pass, (sharpening ? history_alone_ : adds ? added_[coarse] : pipeline_[coarse])[moves][!upscales() ? 0 : options.corners ? 2 : 1]);
         SDL_DrawGPUPrimitives(pass, some, 1, first, 0);
     }
     if (sharpening) {

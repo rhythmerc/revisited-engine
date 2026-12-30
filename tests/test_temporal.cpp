@@ -5,6 +5,7 @@
 
 #include "render/gpu_context.h"
 #include "render/temporal.h"
+#include "shaders/temporal_added.h"
 
 #include <SDL3/SDL.h>
 
@@ -31,8 +32,10 @@ struct Setup {
     float sharpen = 0;
     enum { None, Anywhere, InPart } movers = None; // something else moves by itself, and where that is
     float depth = 0.25f;       // reversed; 0: the sky
+    float added = 0;           // an app's own code in the pass (shaders/temporal_added.glsl): so much green light onto what is shown, right of the middle. The frame is then half as
+                               // bright as it should be, in a picture of the test's own, and that code makes the samples right again
 };
-struct Errors { float one = 0, made = 0; int layers = 0; bool ran = false; };
+struct Errors { float one = 0, made = 0; int layers = 0; bool ran = false; float green[2] = {}; };
 
 // The mean difference from the true picture, in the display's space: of the last frame alone, and of what resolve() made.
 Errors run(GpuContext& gpu, const Setup& s, int frames) {
@@ -47,6 +50,14 @@ Errors run(GpuContext& gpu, const Setup& s, int frames) {
     SDL_GPUTexture* const target = SDL_CreateGPUTexture(device, &ti);
     const SDL_GPUTransferBufferCreateInfo up_info{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, n * n * 8, 0}, down_info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, m * m * 4 * Uint32(s.views), 0};
     SDL_GPUTransferBuffer *const up = SDL_CreateGPUTransferBuffer(device, &up_info), *const down = SDL_CreateGPUTransferBuffer(device, &down_info);
+    ti.width = ti.height = n + Uint32(part.x) * 2, ti.format = Temporal::kColor, ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    if (s.added > 0) ti.width = ti.height = m;
+    SDL_GPUTexture* const dim = s.added > 0 ? SDL_CreateGPUTexture(device, &ti) : nullptr;
+    ti.width = ti.height = 1;
+    SDL_GPUTexture* const twice = s.added > 0 ? SDL_CreateGPUTexture(device, &ti) : nullptr;
+    const SDL_GPUSamplerCreateInfo si{};
+    SDL_GPUSampler* const nearest = SDL_CreateGPUSampler(device, &si);
+    if (s.added > 0) temporal.set_added(added_test::temporal_added, 1);
     std::vector<float> one(n * n);
     const TemporalOptions options = [&] { TemporalOptions o; o.sharpen = s.sharpen; return o; }();
     float at = 0; // how far the pattern has moved, -1..1
@@ -64,21 +75,28 @@ Errors run(GpuContext& gpu, const Setup& s, int frames) {
             // (half floats of 0..1, normal ones: enough for these)
             const auto half = [](float x) { int e; const float man = std::frexp(x, &e); return Uint16((e + 14) << 10 | int((man * 2 - 1) * 1024)); };
             Uint16* const p = px + (r * n + c) * 4;
-            p[0] = p[1] = p[2] = half(v), p[3] = s.depth > 0 ? half(s.depth) : Uint16(0);
+            p[0] = p[1] = p[2] = half(s.added > 0 ? v / 2 : v), p[3] = s.depth > 0 ? half(s.depth) : Uint16(0);
         }
         SDL_UnmapGPUTransferBuffer(device, up);
         SDL_GPUCommandBuffer* const cmd = SDL_AcquireGPUCommandBuffer(device);
         SDL_GPUCopyPass* const copy = SDL_BeginGPUCopyPass(cmd);
         for (int layer = 0; layer < s.views; layer++) {
             const SDL_GPUTextureTransferInfo from{up, 0, n, n};
-            const SDL_GPUTextureRegion to{temporal.color(), 0, Uint32(layer), Uint32(part.x), Uint32(part.y), 0, n, n, 1};
+            const SDL_GPUTextureRegion to{dim ? dim : temporal.color(), 0, Uint32(layer), Uint32(part.x), Uint32(part.y), 0, n, n, 1};
             SDL_UploadToGPUTexture(copy, &from, &to, false);
         }
         SDL_EndGPUCopyPass(copy);
+        if (twice) {
+            SDL_GPUColorTargetInfo clear{};
+            clear.texture = twice, clear.clear_color = {2, 0, 0, 0}, clear.load_op = SDL_GPU_LOADOP_CLEAR, clear.store_op = SDL_GPU_STOREOP_STORE;
+            for (int layer = 0; layer < s.views; layer++) clear.layer_or_depth_plane = Uint32(layer), SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr));
+        }
         // (One depth everywhere: identity views leave it as it is.)
         const Ball ball{{0.4f, 0.4f, 0.5f}, 0.2f};
         if (s.movers != Setup::None) temporal.movers(cmd, views, [](auto&&...) {}, s.movers == Setup::InPart ? std::span<const Ball>(&ball, 1) : std::span<const Ball>{});
-        temporal.resolve(cmd, views, target, options);
+        const SDL_GPUTextureSamplerBinding pictures[1] = {{twice, nearest}};
+        const float numbers[4] = {s.added, 1, 0, 0};
+        temporal.resolve(cmd, views, target, options, {}, s.added > 0 ? TemporalAdded{true, pictures, std::as_bytes(std::span(numbers)), dim} : TemporalAdded{});
         if (f + 1 == frames) {
             SDL_GPUCopyPass* const back = SDL_BeginGPUCopyPass(cmd);
             for (int layer = 0; layer < s.views; layer++) {
@@ -101,9 +119,15 @@ Errors run(GpuContext& gpu, const Setup& s, int frames) {
         out.one += std::abs(shown(one[r * n / m * n + c * n / m]) - shown(is));
         for (int layer = 0; layer < s.views; layer++) out.made += std::abs(float(made[(size_t(layer) * m * m + r * m + c) * 4]) / 255 - shown(is)) / float(s.views);
     }
+    // (The green over the red, as light, left and right of the middle.)
+    for (Uint32 r = 4; r + 4 < m; r++) for (Uint32 c = 4; c + 4 < m; c++) {
+        const Uint8* const p = made + (r * m + c) * 4;
+        out.green[c >= m / 2] += (std::pow(float(p[1]) / 255, 2.2f) - std::pow(float(p[0]) / 255, 2.2f)) / float(count / 2);
+    }
     SDL_UnmapGPUTransferBuffer(device, down);
     out.one /= float(count), out.made /= float(count), out.ran = true;
-    SDL_ReleaseGPUTexture(device, target);
+    SDL_ReleaseGPUTexture(device, target), SDL_ReleaseGPUSampler(device, nearest);
+    if (dim) SDL_ReleaseGPUTexture(device, dim), SDL_ReleaseGPUTexture(device, twice);
     SDL_ReleaseGPUTransferBuffer(device, up), SDL_ReleaseGPUTransferBuffer(device, down);
     return out;
 }
@@ -142,6 +166,8 @@ TEST(temporal_gpu_nears_the_true_picture) {
     struct { const char* what; Setup setup; float least; } const all[] = {
         {"as large as drawn", {128, 128}, 0.5f}, {"enlarged 2x", {96, 192}, 0.5f}, {"enlarged 1.5x, moving", {128, 192, 1, 0.7f}, 0.8f}, {"the same sky, as something moves", {128, 192, 1, 0.7f, 0, Setup::Anywhere, 0}, 0.8f}, {"and in a part of the view", {128, 192, 1, 0.7f, 0, Setup::InPart, 0}, 0.8f},
         {"enlarged 2x, sharpened", {96, 192, 1, 0, 0.5f}, 0.6f},
+        {"with an app's own added, as large as drawn", {128, 128, 1, 0, 0, Setup::None, 0.25f, 0.03f}, 0.5f}, {"the same, enlarged 2x", {96, 192, 1, 0, 0, Setup::None, 0.25f, 0.03f}, 0.5f},
+        {"the same, as something moves", {128, 192, 1, 0.7f, 0, Setup::InPart, 0.25f, 0.03f}, 0.8f},
 #ifdef SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VIEW_COUNT_NUMBER
         {"both eyes, enlarged 2x", {96, 192, 2}, 0.5f},
 #endif
@@ -151,6 +177,8 @@ TEST(temporal_gpu_nears_the_true_picture) {
         if (!e.ran) continue;
         std::printf("  %s: a frame is off by %.4f, what is made of them by %.4f\n", one.what, double(e.one), double(e.made));
         CHECK(e.made < e.one * one.least);
+        // (Once, not once more for each frame there was: it is not in the history.)
+        CHECK(std::abs(e.green[0]) < 0.001f && std::abs(e.green[1] - one.setup.added) < 0.003f);
     }
     gpu.reset();
     SDL_QuitSubSystem(SDL_INIT_VIDEO);

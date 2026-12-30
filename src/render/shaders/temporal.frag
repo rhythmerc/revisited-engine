@@ -6,6 +6,9 @@
 // UPSCALE: the history and what is shown are larger than the frame. Each of their pixels takes the frame's samples around it,
 // where the jitter put them, and the new frame counts for less the farther its nearest sample is.
 // STILL: nothing moves by itself here, nor did in the last frame (render/moving_parts.h). (That code costs an Adreno 740 0.8 ms of 5.3, both eyes at 2016 x 2112, even where it is skipped.)
+// ADDED: an app lays something of its own onto the frame's samples, or onto what is shown but not into the history, in this very pass
+// (Temporal::set_added): drawn over it afterwards that costs a tiled GPU another way of the whole picture through its tiles. The app's code
+// is its temporal_added.glsl, compiled into this by `compile_shaders.py --added`; docs/dev/RENDERING.md says what it has to have.
 // The pictures are half floats, so nothing is lost as they are read in half precision.
 layout(location = 0) flat in int v_layer;
 
@@ -18,7 +21,7 @@ layout(set = 2, binding = 3) uniform highp sampler2DArray u_left;    // and in t
 layout(set = 3, binding = 0) uniform Temporal {
     mat4 was_at[2]; // clip space this frame -> the last
     vec4 size;      // and one over it
-    vec4 share;     // the new frame's: on the same surface, elsewhere; 1: there is a history; 1: the target encodes sRGB
+    vec4 share;     // the new frame's: on the same surface, elsewhere; 1: there is a history, 2: and it is trusted where something was laid over it, too; 1: the target encodes sRGB
     vec4 reach;     // standard deviations: on the same surface, elsewhere; and there this much more; 1: the sharp history
     vec4 motion;    // the new frame's share on the same surface as it moves; one over the pixels a frame that takes;
                     // where smoke was laid on it: how many times the new frame's share, and after the point how much of the trust stays; and how much of that as it moves
@@ -34,6 +37,10 @@ layout(location = 0) out highp vec4 o_history;
 #else
 layout(location = 0) out mediump vec4 o_color;
 layout(location = 1) out highp vec4 o_history;
+#endif
+
+#ifdef ADDED
+#include "temporal_added.glsl"
 #endif
 
 const mediump float OWN_MOVES = 0.8; // how much of the trust below goes as a thing moves by itself, two pixels a frame: its light changes, too
@@ -72,7 +79,11 @@ uint age_of(highp float a) { return (packHalf2x16(vec2(abs(a), 0.0)) & 3u) + (a 
 
 #define LOOK(x, y) texelFetch(u_color, ivec3(clamp(here + ivec2(x, y), ivec2(part.xy), ivec2(part.zw)), v_layer), 0)
 
+#ifdef ADDED
+#define CORNER(x, y) (adds_to_frame() ? onto_frame(LOOK(x, y).rgb, here + ivec2(x, y)) : LOOK(x, y).rgb)
+#else
 #define CORNER(x, y) LOOK(x, y).rgb
+#endif
 mediump vec3 seen(vec3 c) { return to_ycc(sqrt(max(c, vec3(0.0)))); }
 
 void main() {
@@ -88,6 +99,12 @@ void main() {
     vec4 own = texelFetch(u_color, ivec3(here, v_layer), 0);
 #endif
     vec4 n = LOOK(0, -1), s = LOOK(0, 1), e = LOOK(1, 0), w = LOOK(-1, 0);
+#ifdef ADDED
+    if (adds_to_frame()) {
+        own.rgb = onto_frame(own.rgb, here);
+        n.rgb = onto_frame(n.rgb, here + ivec2(0, -1)), s.rgb = onto_frame(s.rgb, here + ivec2(0, 1)), e.rgb = onto_frame(e.rgb, here + ivec2(1, 0)), w.rgb = onto_frame(w.rgb, here + ivec2(-1, 0));
+    }
+#endif
     mediump vec3 y = seen(own.rgb), c = max(from_ycc(y), vec3(0.0));
     // (Smoke goes over what stands still, and the history of that is not its own: less of it is kept there, and only what is near this frame's colors. Else a jet of steam was a blur.)
     const bool wafts = min(own.a, min(min(n.a, s.a), min(e.a, w.a))) < 0.0;
@@ -159,7 +176,7 @@ void main() {
             if (age != 0u) {
                 const float least = min(min(off.x, off.y), min(off.z, off.w));
                 age = age_of(off.x == least ? then.x : off.y == least ? then.y : off.z == least ? then.z : then.w);
-                was_laid = age == 6u;
+                was_laid = age == 6u && share.z < 1.5;
                 age = age >= 5u ? 7u : age + 1u;
                 if (age < 7u) young = 1.0 / float(age + 1u);
             }
@@ -171,6 +188,9 @@ void main() {
     }
 #ifndef HISTORY_ALONE
     mediump vec3 light = c * c;
+#ifdef ADDED
+    light = onto_shown(light, uv, own.a);
+#endif
     o_color = vec4(share.w > 0.5 ? light : pow(light, vec3(1.0 / 2.2)), 1.0);
 #endif
     // (What was laid here is gone in the next frame, a spark or the edge of a jet: the history, trusted, showed it for many more.)
