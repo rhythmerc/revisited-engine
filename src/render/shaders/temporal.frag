@@ -67,6 +67,7 @@ highp float aged(highp float depth, uint age) {
     const highp float d = unpackHalf2x16((packHalf2x16(vec2(depth, 0.0)) + 2u) & 0x7ffcu | (age & 3u)).x;
     return age < 4u ? -d : d;
 }
+// (6 there: something was laid over it in the last frame.)
 uint age_of(highp float a) { return (packHalf2x16(vec2(abs(a), 0.0)) & 3u) + (a < 0.0 ? 0u : 4u); }
 
 #define LOOK(x, y) texelFetch(u_color, ivec3(clamp(here + ivec2(x, y), ivec2(part.xy), ivec2(part.zw)), v_layer), 0)
@@ -154,12 +155,15 @@ void main() {
 #endif
             // What was uncovered a moment ago: each new frame counts for as much as each of those since, not for a tenth. Else that first one, and its steps, stayed for half a second.
             mediump float young = 0.0;
+            bool was_laid = false;
             if (age != 0u) {
                 const float least = min(min(off.x, off.y), min(off.z, off.w));
-                age = min(age_of(off.x == least ? then.x : off.y == least ? then.y : off.z == least ? then.z : then.w) + 1u, 7u);
+                age = age_of(off.x == least ? then.x : off.y == least ? then.y : off.z == least ? then.z : then.w);
+                was_laid = age == 6u;
+                age = age >= 5u ? 7u : age + 1u;
                 if (age < 7u) young = 1.0 / float(age + 1u);
             }
-            const mediump float moving = min(length((was - uv) * size.xy) * motion.y, 1.0), still = (relit ? 0.0 : 1.0) * (wafts ? fract(motion.z) * same : same) * mix(1.0, motion.w, moving) * (moves ? 1.0 - OWN_MOVES * min(length((there.xy - stood.xy) * size.xy) * 0.25, 1.0) : 1.0);
+            const mediump float moving = min(length((was - uv) * size.xy) * motion.y, 1.0), still = (relit ? 0.0 : 1.0) * (wafts ? fract(motion.z) * same : was_laid ? 0.0 : same) * mix(1.0, motion.w, moving) * (moves ? 1.0 - OWN_MOVES * min(length((there.xy - stood.xy) * size.xy) * 0.25, 1.0) : 1.0);
             const mediump vec3 most = deviation * mix(reach.y, reach.x, still) + reach.z * still;
             const mediump vec3 held = clamp(to_ycc(history_at(was)), mean - most, mean + most);
             c = max(from_ycc(mix(held, y, mix(fresh, max(mix(share.x * (wafts ? floor(motion.z) : 1.0) * counts, motion.x, moving), max(screen, young)), same))), vec3(0.0));
@@ -169,5 +173,6 @@ void main() {
     mediump vec3 light = c * c;
     o_color = vec4(share.w > 0.5 ? light : pow(light, vec3(1.0 / 2.2)), 1.0);
 #endif
-    o_history = vec4(c, aged(depth, age));
+    // (What was laid here is gone in the next frame, a spark or the edge of a jet: the history, trusted, showed it for many more.)
+    o_history = vec4(c, aged(depth, wafts && age == 7u ? 6u : age));
 }
