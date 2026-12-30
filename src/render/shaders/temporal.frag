@@ -5,11 +5,13 @@
 // places and depths in full.
 // UPSCALE: the history and what is shown are larger than the frame. Each of their pixels takes the frame's samples around it,
 // where the jitter put them, and the new frame counts for less the farther its nearest sample is.
+// STILL: nothing moves by itself, nor did in the last frame. (That code costs an Adreno 740 0.8 ms of 5.3, both eyes at 2016 x 2112, even where it is skipped.)
+// The pictures are half floats, so nothing is lost as they are read in half precision.
 layout(location = 0) flat in int v_layer;
 layout(location = 1) in vec2 v_ndc;
 
-layout(set = 2, binding = 0) uniform highp sampler2DArray u_color;   // linear; alpha: the depth (reversed: 0 nothing drawn); below 0: smoke or fog that is seen to move was laid over it
-layout(set = 2, binding = 1) uniform highp sampler2DArray u_history; // square roots; alpha: its depth
+layout(set = 2, binding = 0) uniform mediump sampler2DArray u_color;   // linear; alpha: the depth (reversed: 0 nothing drawn); below 0: smoke or fog that is seen to move was laid over it
+layout(set = 2, binding = 1) uniform mediump sampler2DArray u_history; // square roots; alpha: its depth
 layout(set = 2, binding = 2) uniform highp sampler2DArray u_movers;  // what moved by itself (movers.frag)
 layout(set = 2, binding = 3) uniform highp sampler2DArray u_left;    // and in the last frame
 #include "movers.glsl"
@@ -123,7 +125,9 @@ void main() {
         const vec4 last = was_at[v_layer] * vec4(v_ndc, depth, 1.0);
         vec3 there = last.xyz / last.w;
         const vec3 stood = there;
+#ifndef STILL
         if (movers.x > 0.0) there = moved_from(u_movers, movers, uv + beside / (part.zw - part.xy + 1.0), float(v_layer), vec3(v_ndc, depth), there);
+#endif
         const vec2 was = vec2(there.x, -there.y) * 0.5 + 0.5;
         if (last.w > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThanEqual(was, vec2(1.0)))) {
             // The same surface when one of the four depths there is what this one's was.
@@ -134,6 +138,7 @@ void main() {
             const bool moves = mover;
             if (relit) screen = 0.3; //
             if (moves) same = 1.0 - smoothstep(0.004, 0.015, apart); // (what moves passes close before itself: an arm, a lapel)
+#ifndef STILL
             if (left.x > 0.0) {
                 // What a mover was in front of in the last frame: next to nothing of the history there is this surface's, though one
                 // of the four depths may be, or all of them if the mover is seen through (the card's print over a hand). Only by movers:
@@ -145,6 +150,7 @@ void main() {
                     covered = any(bvec4(uvec4(greaterThan(before_it, vec4(0.0))) * uvec4(lessThan(textureGather(u_left, vec3(clamp(was * left.xy, vec2(1.0), left.xy - 1.0) * left.zw, float(v_layer)), 2), vec4(1.5))))); // (else a screen)
                 if (covered) same = 0.0, fresh = 0.8, age = 0u;
             }
+#endif
             // What was uncovered a moment ago: each new frame counts for as much as each of those since, not for a tenth. Else that first one, and its steps, stayed for half a second.
             mediump float young = 0.0;
             if (age != 0u) {

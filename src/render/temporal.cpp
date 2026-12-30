@@ -7,6 +7,12 @@
 #include "render/shaders/generated/temporal_frag_history.h"
 #include "render/shaders/generated/temporal_motion_frag.h"
 #include "render/shaders/generated/temporal_sharpen_frag.h"
+#include "render/shaders/generated/temporal_frag_still.h"
+#include "render/shaders/generated/temporal_frag_still_history.h"
+#include "render/shaders/generated/temporal_upscale_frag_corners_still.h"
+#include "render/shaders/generated/temporal_upscale_frag_corners_still_history.h"
+#include "render/shaders/generated/temporal_upscale_frag_still.h"
+#include "render/shaders/generated/temporal_upscale_frag_still_history.h"
 #include "render/shaders/generated/temporal_upscale_frag.h"
 #include "render/shaders/generated/temporal_upscale_frag_corners.h"
 #include "render/shaders/generated/temporal_upscale_frag_corners_history.h"
@@ -116,11 +122,15 @@ Temporal::Temporal(GpuContext& gpu, SDL_GPUTextureFormat target, bool srgb, int 
         SDL_ReleaseGPUShader(device, fs);
         return p;
     };
-    const ShaderCode ways[3] = {TEMPORAL_SHADER(temporal_frag), TEMPORAL_SHADER(temporal_upscale_frag), TEMPORAL_SHADER(temporal_upscale_frag_corners)};
-    const ShaderCode alone[3] = {TEMPORAL_SHADER(temporal_frag_history), TEMPORAL_SHADER(temporal_upscale_frag_history), TEMPORAL_SHADER(temporal_upscale_frag_corners_history)};
-    for (int k = 0; k < 3; k++) {
-        for (int coarse = 0; coarse <= int(foveated_); coarse++) pipeline_[coarse][k] = make(seen, ways[k], 4, {target, kColor}, coarse);
-        history_alone_[k] = make(seen, alone[k], 4, {kColor});
+    const ShaderCode ways[2][3] = {{TEMPORAL_SHADER(temporal_frag_still), TEMPORAL_SHADER(temporal_upscale_frag_still), TEMPORAL_SHADER(temporal_upscale_frag_corners_still)},
+                                   {TEMPORAL_SHADER(temporal_frag), TEMPORAL_SHADER(temporal_upscale_frag), TEMPORAL_SHADER(temporal_upscale_frag_corners)}};
+    const ShaderCode alone[2][3] = {{TEMPORAL_SHADER(temporal_frag_still_history), TEMPORAL_SHADER(temporal_upscale_frag_still_history), TEMPORAL_SHADER(temporal_upscale_frag_corners_still_history)},
+                                    {TEMPORAL_SHADER(temporal_frag_history), TEMPORAL_SHADER(temporal_upscale_frag_history), TEMPORAL_SHADER(temporal_upscale_frag_corners_history)}};
+    for (int moves = 0; moves < 2; moves++) {
+        for (int k = 0; k < 3; k++) {
+            for (int coarse = 0; coarse <= int(foveated_); coarse++) pipeline_[coarse][moves][k] = make(seen, ways[moves][k], 4, {target, kColor}, coarse);
+            history_alone_[moves][k] = make(seen, alone[moves][k], 4, {kColor});
+        }
     }
     sharpen_ = make(all, TEMPORAL_SHADER(temporal_sharpen_frag), 1, {target});
     SDL_ReleaseGPUShader(device, all), SDL_ReleaseGPUShader(device, seen);
@@ -130,8 +140,9 @@ Temporal::~Temporal() {
     SDL_GPUDevice* const device = gpu_.device();
     for (SDL_GPUTexture* t : {color_, history_[0], history_[1], moved_[0], moved_[1], moved_depth_}) if (t) SDL_ReleaseGPUTexture(device, t);
     for (SDL_GPUSampler* s : {point_, linear_}) if (s) SDL_ReleaseGPUSampler(device, s);
-    for (const auto& way : pipeline_) for (SDL_GPUGraphicsPipeline* p : way) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
-    for (SDL_GPUGraphicsPipeline* p : {history_alone_[0], history_alone_[1], history_alone_[2], sharpen_, motion_}) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
+    for (const auto& kind : pipeline_) for (const auto& way : kind) for (SDL_GPUGraphicsPipeline* p : way) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
+    for (const auto& way : history_alone_) for (SDL_GPUGraphicsPipeline* p : way) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
+    for (SDL_GPUGraphicsPipeline* p : {sharpen_, motion_}) if (p) SDL_ReleaseGPUGraphicsPipeline(device, p);
 }
 
 // Clip space of `now` -> of `last`. In double throughout, and from the eye: an error of a twentieth of a pixel a frame is
@@ -302,7 +313,7 @@ void Temporal::resolve(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPU
     std::memcpy(u.share, share, sizeof share);
     std::memcpy(u.reach, reach, sizeof reach);
     std::memcpy(u.motion, moving, sizeof moving);
-    SDL_BindGPUGraphicsPipeline(pass, (sharpening ? history_alone_ : pipeline_[coarse])[!upscales() ? 0 : options.corners ? 2 : 1]);
+    SDL_BindGPUGraphicsPipeline(pass, (sharpening ? history_alone_ : pipeline_[coarse])[moved_size_[0] > 0 || moved_before_[0] > 0][!upscales() ? 0 : options.corners ? 2 : 1]);
     const SDL_GPUTextureSamplerBinding pictures[4] = {{color_, point_}, {history_[last_], linear_}, {moved_[last_], point_}, {moved_[next], point_}};
     SDL_BindGPUFragmentSamplers(pass, 0, pictures, 4);
     SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);

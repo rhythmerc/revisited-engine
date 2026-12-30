@@ -119,8 +119,8 @@ private:
     bool foveated_ = false;
     int views_, w_, h_, last_ = 0, moved_by_ = 2;
     int part_w_, part_h_, shown_w_, shown_h_, before_w_, before_h_; // drawn, shown, and shown by the last frame
-    // By whether a density map is used; and: as large as drawn; enlarged; enlarged of nine samples.
-    SDL_GPUGraphicsPipeline *pipeline_[2][3] = {}, *history_alone_[3] = {};
+    // By whether a density map is used; whether anything moves; and: as large as drawn; enlarged; enlarged of nine samples.
+    SDL_GPUGraphicsPipeline *pipeline_[2][2][3] = {}, *history_alone_[2][3] = {};
     SDL_GPUGraphicsPipeline *sharpen_ = nullptr, *motion_ = nullptr;
     SDL_GPUSampler *point_ = nullptr, *linear_ = nullptr;
     SDL_GPUTexture *color_ = nullptr, *history_[2] = {};
