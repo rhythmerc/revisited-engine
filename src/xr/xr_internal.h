@@ -14,6 +14,7 @@
 #include <SDL3/SDL_openxr.h>
 
 #include <array>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -208,6 +209,7 @@ struct Session::Impl {
     bool ahead = false; // half rate: the frame open is drawn for the refresh after the one just repeated (begin_frame)
     XrView views[2] = {xr_init<XrView>(XR_TYPE_VIEW), xr_init<XrView>(XR_TYPE_VIEW)};
     Pose head;
+    std::mutex shared; // the session's state and `local`: held where they change, and by look_ahead and update_input on other threads
 
     Input input;
 

@@ -22,6 +22,8 @@
 #include "base/bytes.h"
 #include "render/math3d.h"
 
+#include <atomic>
+#include <functional>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -134,6 +136,12 @@ public:
     // SteamVR and Meta's when installed; elsewhere none.
     static std::vector<std::pair<std::string, std::string>> runtime_choices();
 
+    // For an app that submits to the device's queue on other threads by itself, not through SDL: OpenXR lets the runtime use
+    // the queue in some calls (xrBeginFrame, xrEndFrame, a swapchain image's acquire and release), and the app is to keep
+    // everybody else from it meanwhile. `guard` runs what it is given with the app's lock of the queue held (which has to
+    // bear being taken again on the same thread: the runtime may submit through the app). Set before create().
+    static void guard_queue(std::function<void(const std::function<void()>&)> guard);
+
     // The session for a device created with prepare_device's properties. `renderer` is the
     // device's offscreen 2D renderer (canvases are its render targets).
     static std::unique_ptr<Session> create(SDL_GPUDevice* device, SDL_Renderer* renderer, const DeviceRequest& req,
@@ -153,6 +161,18 @@ public:
     // Waits for the next display frame and locates the eyes. False when no frame should be
     // made now (session not running): sleep briefly and skip rendering.
     bool begin_frame();
+    // For an app that draws a frame on one thread while another already makes the next, which needs its poses before
+    // begin_frame() can give them: where the head, the eyes and (update_input with `at`) the hands are expected at a
+    // display time, for instance display_time() plus the refreshes until then. These two may be called on any thread
+    // beside the frame's own; false: not tracked, or no frames are being produced.
+    struct Ahead {
+        bool valid = false;
+        Pose head, eye[2];
+        std::array<float, 4> tangents[2]{}; // left, right, down, up (left and down negative)
+    };
+    bool look_ahead(s64 at, Ahead& out);
+    // After begin_frame(): the frame is drawn with these in place of its own, and shown as drawn so.
+    void use(const Ahead& poses);
     // After SDL_RenderPresent: hands this frame's canvases to the compositor.
     void end_frame();
     // Desktops: `window` shows what the headset shows from now on: the screen, or the left eye
@@ -252,7 +272,8 @@ public:
     // Controllers (xr_input.cpp): reads the actions into the virtual gamepad. With
     // `pointer_allowed` (menus, not driving) the right controller also points at the virtual
     // screen: while it does, its trigger clicks there instead of acting as the pad's trigger.
-    void update_input(double dt, bool pointer_allowed);
+    // `at`: the display time to give the hands for (0: this frame's).
+    void update_input(double dt, bool pointer_allowed, s64 at = 0);
     void rumble(float low, float high, Uint32 ms);
     // The controllers' own vibration (`hand` 0 left, 1 right), for an app that makes its own: while it plays, the
     // virtual gamepad's rumble is not renewed over it.
@@ -358,7 +379,7 @@ private:
     float flat_width_ = 0, flat_height_ = 0;
     int eye_area_w_ = 0, eye_area_h_ = 0;   // set_eye_array_area's this frame (0: all of it)
     int drawn_w_ = 0, drawn_h_ = 0;         // set_drawn_size's (0: the area's)
-    bool hud_panel_ = false; // the last frame showed the canvas as the race's HUD panel (not the screen)
+    std::atomic<bool> hud_panel_ = false; // the last frame showed the canvas as the race's HUD panel (not the screen)
     bool pointer_on_ = false, pointer_pressed_ = false;
     float pointer_u_ = 0, pointer_v_ = 0;
     bool pull_ = false, pull_free_ = false; // the trigger pulled; the ray left where the pull began

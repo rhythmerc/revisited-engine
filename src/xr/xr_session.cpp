@@ -95,6 +95,9 @@ struct VulkanOptions {
     SDL_GPUVulkanOptions options{};
 };
 
+// A call in which the runtime may use the queue (Session::guard_queue).
+static XrResult queued(const std::function<XrResult()>& call);
+
 XrPosef to_xr(const Pose& p) {
     XrPosef r;
     r.orientation = {p.qx, p.qy, p.qz, p.qw};
@@ -409,6 +412,17 @@ bool Session::Impl::load_functions() {
     return ok;
 }
 
+namespace {
+std::function<void(const std::function<void()>&)> queue_guard;
+}
+static XrResult queued(const std::function<XrResult()>& call) {
+    if (!queue_guard) return call();
+    XrResult r = XR_ERROR_RUNTIME_FAILURE;
+    queue_guard([&] { r = call(); });
+    return r;
+}
+void Session::guard_queue(std::function<void(const std::function<void()>&)> guard) { queue_guard = std::move(guard); }
+
 bool Session::Impl::make_space(XrReferenceSpaceType type, const XrPosef& pose, XrSpace& out) {
     auto ci = xr_init<XrReferenceSpaceCreateInfo>(XR_TYPE_REFERENCE_SPACE_CREATE_INFO);
     ci.referenceSpaceType = type;
@@ -438,7 +452,7 @@ bool Session::Impl::make_chain(Chain& c, int w, int h, u32 layers, SDL_GPUTextur
 
 bool Session::Impl::acquire(Chain& c) {
     auto ai = xr_init<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
-    if (!check(xrAcquireSwapchainImage(c.handle, &ai, &c.acquired), "xrAcquireSwapchainImage")) return false;
+    if (!check(queued([&] { return xrAcquireSwapchainImage(c.handle, &ai, &c.acquired); }), "xrAcquireSwapchainImage")) return false;
     auto wi = xr_init<XrSwapchainImageWaitInfo>(XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
     wi.timeout = XR_INFINITE_DURATION;
     c.held = true;
@@ -452,7 +466,7 @@ bool Session::Impl::acquire(Chain& c) {
 void Session::Impl::release(Chain& c) {
     if (!c.held) return;
     auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
-    xrReleaseSwapchainImage(c.handle, &ri);
+    queued([&] { return xrReleaseSwapchainImage(c.handle, &ri); });
     c.held = false;
 }
 
@@ -970,6 +984,7 @@ std::vector<std::array<float, 2>> Session::lens_area(int eye) const {
 
 void Session::poll() {
     Impl& x = *impl_;
+    const std::lock_guard hold(x.shared);
     auto ev = xr_init<XrEventDataBuffer>(XR_TYPE_EVENT_DATA_BUFFER);
     XrResult polled;
     while ((polled = x.xrPollEvent(x.instance, &ev)) == XR_SUCCESS) {
@@ -1078,14 +1093,14 @@ bool Session::begin_frame() {
         x.timing.last_wait_end = now;
     }
     auto bi = xr_init<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
-    if (!x.check(x.xrBeginFrame(x.session, &bi), "xrBeginFrame")) return false;
+    if (!x.check(queued([&] { return x.xrBeginFrame(x.session, &bi); }), "xrBeginFrame")) return false;
     if (repeat) {
         auto re = xr_init<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
         re.displayTime = x.frame.predictedDisplayTime;
         re.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         re.layerCount = x.frame.shouldRender ? x.repeat.count : 0;
         re.layers = x.repeat.layers;
-        if (!x.check(x.xrEndFrame(x.session, &re), "xrEndFrame")) return false;
+        if (!x.check(queued([&] { return x.xrEndFrame(x.session, &re); }), "xrEndFrame")) return false;
         x.ahead = true;
         x.frame.predictedDisplayTime += std::max<XrDuration>(x.frame.predictedDisplayPeriod, 0);
     }
@@ -1105,6 +1120,7 @@ bool Session::begin_frame() {
         XrPosef p{{0, std::sin(yaw / 2), 0, std::cos(yaw / 2)}, loc.pose.position};
         XrSpace fresh = XR_NULL_HANDLE;
         if (x.make_space(XR_REFERENCE_SPACE_TYPE_LOCAL, p, fresh)) {
+            const std::lock_guard hold(x.shared);
             x.xrDestroySpace(x.local);
             x.local = fresh;
             x.centred = true;
@@ -1139,6 +1155,47 @@ bool Session::begin_frame() {
             x.head = from_xr(hl.pose);
     }
     return true;
+}
+
+bool Session::look_ahead(s64 at, Ahead& out) {
+    Impl& x = *impl_;
+    const std::lock_guard hold(x.shared);
+    out.valid = false;
+    if (!x.running || at <= 0) return false;
+    auto li = xr_init<XrViewLocateInfo>(XR_TYPE_VIEW_LOCATE_INFO);
+    li.viewConfigurationType = kStereo;
+    li.displayTime = XrTime(at);
+    li.space = x.local;
+    auto vs = xr_init<XrViewState>(XR_TYPE_VIEW_STATE);
+    XrView views[2] = {xr_init<XrView>(XR_TYPE_VIEW), xr_init<XrView>(XR_TYPE_VIEW)};
+    auto hl = xr_init<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
+    u32 n = 0;
+    if (XR_FAILED(x.xrLocateViews(x.session, &li, &vs, 2, &n, views)) || n != 2 ||
+        !(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) ||
+        XR_FAILED(x.xrLocateSpace(x.view_space, x.local, XrTime(at), &hl)) ||
+        !(hl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
+        return false;
+    out.head = from_xr(hl.pose);
+    for (int i = 0; i < 2; ++i) {
+        const XrFovf& f = views[i].fov;
+        out.eye[i] = from_xr(views[i].pose);
+        out.tangents[i] = {std::tan(f.angleLeft), std::tan(f.angleRight), std::tan(f.angleDown), std::tan(f.angleUp)};
+    }
+    return out.valid = true;
+}
+
+void Session::use(const Ahead& poses) {
+    Impl& x = *impl_;
+    if (!poses.valid || !eyes_valid_) return;
+    x.head = poses.head;
+    for (int i = 0; i < 2; ++i) {
+        Eye& e = eyes_[i];
+        const auto& t = poses.tangents[i];
+        e.pose = poses.eye[i];
+        e.tan_left = t[0], e.tan_right = t[1], e.tan_down = t[2], e.tan_up = t[3];
+        x.views[i].pose = to_xr(e.pose);
+        x.views[i].fov = {std::atan(t[0]), std::atan(t[1]), std::atan(t[3]), std::atan(t[2])}; // (left, right, up, down)
+    }
 }
 
 void Session::show_pointer(const render::Vec3& from, const render::Vec3& to, bool dot, const render::Vec3& color, const render::Vec3& tint, float alpha) {
@@ -1271,13 +1328,13 @@ void Session::end_frame() {
                     jobs.push_back({&p.chain, p.texture});
         for (auto& [c, tex] : jobs) {
             auto ai = xr_init<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
-            if (!x.check(x.xrAcquireSwapchainImage(c->handle, &ai, &c->acquired), "xrAcquireSwapchainImage")) continue;
+            if (!x.check(queued([&] { return x.xrAcquireSwapchainImage(c->handle, &ai, &c->acquired); }), "xrAcquireSwapchainImage")) continue;
             auto wi = xr_init<XrSwapchainImageWaitInfo>(XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
             wi.timeout = XR_INFINITE_DURATION;
             c->held = true;
             if (!x.check(x.xrWaitSwapchainImage(c->handle, &wi), "xrWaitSwapchainImage")) {
                 auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
-                x.xrReleaseSwapchainImage(c->handle, &ri);
+                queued([&] { return x.xrReleaseSwapchainImage(c->handle, &ri); });
                 c->held = false;
             }
         }
@@ -1318,7 +1375,7 @@ void Session::end_frame() {
             for (Impl::Picture& p : x.pictures)
                 if (c == &p.chain) p.drawn = cmd != nullptr;
             auto ri = xr_init<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
-            x.xrReleaseSwapchainImage(c->handle, &ri);
+            queued([&] { return x.xrReleaseSwapchainImage(c->handle, &ri); });
             c->held = false;
         }
         if (array) x.release(x.eye_array);
@@ -1455,7 +1512,7 @@ void Session::end_frame() {
         if (!x.check(x.xrWaitFrame(x.session, &wi, &fs), "xrWaitFrame")) return;
         ahead_wait = double(SDL_GetTicksNS() - w0) / 1e6;
         auto bi = xr_init<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
-        if (!x.check(x.xrBeginFrame(x.session, &bi), "xrBeginFrame")) return;
+        if (!x.check(queued([&] { return x.xrBeginFrame(x.session, &bi); }), "xrBeginFrame")) return;
         x.frame.predictedDisplayTime = fs.predictedDisplayTime; // (the poses are for the one expected: the same, unless late)
         if (!fs.shouldRender) layer_count = 0;
     }
@@ -1464,7 +1521,7 @@ void Session::end_frame() {
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     ei.layerCount = layer_count;
     ei.layers = layers;
-    const bool ended = x.check(x.xrEndFrame(x.session, &ei), "xrEndFrame");
+    const bool ended = x.check(queued([&] { return x.xrEndFrame(x.session, &ei); }), "xrEndFrame");
     // Half rate: these layers kept to be sent again (their swapchains' last released images: the same pictures).
     if (ended && half_rate() && x.frame.shouldRender && layer_count > 0) {
         Impl::Repeat& r = x.repeat;

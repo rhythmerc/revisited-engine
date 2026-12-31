@@ -218,9 +218,11 @@ void Session::Impl::destroy_input() {
     in = Input{};
 }
 
-void Session::update_input(double dt, bool pointer_allowed) {
+void Session::update_input(double dt, bool pointer_allowed, s64 at) {
     (void)dt;
     Impl& x = *impl_;
+    const std::lock_guard hold(x.shared);
+    const XrTime when = at ? XrTime(at) : x.frame.predictedDisplayTime;
     Input& in = x.input;
     if (!in.set || !in.pad) return;
     // Out of focus (system menu) the actions read as idle: release everything.
@@ -262,12 +264,12 @@ void Session::update_input(double dt, bool pointer_allowed) {
             XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
         auto loc = xr_init<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
         in.grip_valid[h] = live && in.grip_space[h] &&
-                           XR_SUCCEEDED(x.xrLocateSpace(in.grip_space[h], x.local, x.frame.predictedDisplayTime, &loc)) &&
+                           XR_SUCCEEDED(x.xrLocateSpace(in.grip_space[h], x.local, when, &loc)) &&
                            (loc.locationFlags & tracked) == tracked;
         if (in.grip_valid[h]) in.grip[h] = from_xr(loc.pose);
         loc = xr_init<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
         in.aim_valid[h] = live && in.aim_space[h] &&
-                          XR_SUCCEEDED(x.xrLocateSpace(in.aim_space[h], x.local, x.frame.predictedDisplayTime, &loc)) &&
+                          XR_SUCCEEDED(x.xrLocateSpace(in.aim_space[h], x.local, when, &loc)) &&
                           (loc.locationFlags & tracked) == tracked;
         if (in.aim_valid[h]) in.aim[h] = from_xr(loc.pose);
     }
