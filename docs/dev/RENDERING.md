@@ -120,6 +120,12 @@ as large as the frame or larger. It is not used by the 3D renderer above: an app
 An app that lays sparks into its frame wants `TemporalOptions::laid_goes` (the default: they leave no trails); one that lays only
 smoke and fog there turns it off, as their faint edges, which come and go with the jitter, flicker with it.
 
+Things thinner than a pixel (grass, a far station's beams) are in one frame's samples and not in the next, and the depth test then takes
+the history for something else's. `TemporalOptions::thin` (0: off, the default; 0.8 is a good value) keeps so much trust in a history
+whose depth lies between those that meet in the pixel, less the faster it slides: such things are steady, and a little softer in motion.
+
+`shifted(by)`, before the frame, for a game that moves its world's origin: the last frame's views are then taken to be in the new one.
+
 What an app lays over the picture can go in with `resolve()`'s own pass, which on tiled GPUs is cheaper than a draw over the whole view after it:
 
 - It writes `temporal_added.glsl`: `bool adds_to_frame()`, `vec3 onto_frame(vec3 c, ivec2 at)` (onto each of the frame's samples, before they

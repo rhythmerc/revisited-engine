@@ -55,6 +55,9 @@ struct TemporalOptions {
     bool laid_goes = true;
     bool coarse_edges = false; // resolve() shades fewer pixels towards the view's edges, as the frame's pass does (`density`)
     bool corners = false;      // enlarging: nine of the frame's samples for each pixel, not five
+    // How much a history is trusted (0..1) whose depth is between those of what meets in a pixel: things thinner than one, which come and go with the jitter.
+    // 0: they have only what `fresh` and `clamp` leave them, sharp but crawling.
+    float thin = 0;
     bool sharp = true;         // the history read with a Catmull-Rom filter, else bilinear
 };
 
@@ -126,6 +129,8 @@ public:
     // lenses.vert for a renderer's own passes, for as many views (uniforms 0: Lenses::Numbers): with what is around the outline
     // (Lenses::kOutside from kInside on) at a depth nearer than all, nothing is drawn where no lens shows it. The caller releases it.
     static SDL_GPUShader* lenses_shader(GpuContext& gpu, int views);
+    // The world's origin moved since the last frame: all of what was at p is at p + by now. Before that frame's movers(), motion() and resolve().
+    void shifted(const Vec3& by);
     void restart() { valid_ = false; } // the history is of no use any more
 
     float moving_share() const { return moving_share_; } // of the last resolve()'s view: what had that shader

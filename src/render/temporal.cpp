@@ -336,6 +336,11 @@ void Temporal::divide(SDL_GPUCommandBuffer* cmd, const EyeViews& views) {
     SDL_EndGPUCopyPass(copy);
 }
 
+void Temporal::shifted(const Vec3& by) {
+    for (int v = 0; v < before_.count; v++) before_.view_proj[v] = before_.view_proj[v] * translate({-by.x, -by.y, -by.z}), before_.eye[v] = before_.eye[v] + by;
+    for (Ball& b : where_[1]) b.middle = b.middle + by;
+}
+
 void Temporal::resolve(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPUTexture* target, const TemporalOptions& options, const DrawOver& over, const TemporalAdded& added) {
     const int next = 1 - last_;
     const bool sharpening = options.sharpen > 0, less = lenses.how[0] > 0, adds = added.is && !sharpening;
@@ -360,7 +365,8 @@ void Temporal::resolve(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPU
     // (The density map is for all of the target; and what is drawn over this has no pipelines for it.)
     const bool coarse = options.coarse_edges && foveated_ && !sharpening && !over && shown_w_ == w_ && shown_h_ == h_ && density && density(cmd);
     SDL_GPURenderPass* pass = sharpening ? start({history_[next]}) : start({target, history_[next]});
-    struct { float was_at[2][16], size[4], share[4], reach[4], motion[4], part[4], before[4], weights[12], up[4], movers[4], left[4]; } u{};
+    struct { float was_at[2][16], size[4], share[4], reach[4], motion[4], part[4], before[4], weights[12], up[4], movers[4], left[4], thin[4]; } u{};
+    u.thin[0] = options.thin;
     std::memcpy(u.left, moved_before_, sizeof u.left);
     std::memcpy(u.movers, moved_size_, sizeof u.movers);
     const SDL_Rect at = part();
