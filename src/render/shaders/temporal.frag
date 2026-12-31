@@ -12,8 +12,8 @@
 // The pictures are half floats, so nothing is lost as they are read in half precision.
 layout(location = 0) flat in int v_layer;
 
-layout(set = 2, binding = 0) uniform mediump sampler2DArray u_color;   // linear; alpha: the depth (reversed: 0 nothing drawn); below 0: smoke or fog that is seen to move was laid over it
-layout(set = 2, binding = 1) uniform mediump sampler2DArray u_history; // square roots; alpha: its depth
+layout(set = 2, binding = 0) uniform mediump sampler2DArray u_color;   // linear; alpha: the square root of the depth (reversed: 0 nothing drawn); below 0: smoke or fog that is seen to move was laid over it
+layout(set = 2, binding = 1) uniform mediump sampler2DArray u_history; // square roots; alpha: its depth's, too
 layout(set = 2, binding = 2) uniform highp sampler2DArray u_movers;  // what moved by itself (movers.frag)
 layout(set = 2, binding = 3) uniform highp sampler2DArray u_left;    // and in the last frame
 #include "movers.glsl"
@@ -43,7 +43,7 @@ layout(location = 1) out highp vec4 o_history;
 #include "temporal_added.glsl"
 #endif
 
-const highp float kFewest = 6.0 / 16777216.0; // six of a half float's smallest steps
+const highp float kFewest = 1e-9; // (as square roots depths keep their digits, and a GPU that takes the smallest half floats for 0 has them down to 4e-9)
 const mediump float OWN_MOVES = 0.8; // how much of the trust below goes as a thing moves by itself, two pixels a frame: its light changes, too
 
 // Luma and two chromas: the colors around a pixel vary mostly in luma, so a box in these fits them closely.
@@ -70,9 +70,9 @@ mediump vec3 history_at(vec2 uv) {
     return max(sum / (m + l + r + t + b), vec3(0.0));
 }
 
-// How many frames are in the history since what moves uncovered it: 0..7 (7: enough, or nothing has uncovered it), in the depth's sign and its half float's last two bits (0.2% of it at the most).
+// How many frames are in the history since what moves uncovered it: 0..7 (7: enough, or nothing has uncovered it), in the sign of the depth's square root and its half float's last two bits (0.4% of the depth at the most).
 highp float aged(highp float depth, uint age) {
-    const highp float d = unpackHalf2x16((packHalf2x16(vec2(depth, 0.0)) + 2u) & 0x7ffcu | (age & 3u)).x;
+    const highp float d = unpackHalf2x16((packHalf2x16(vec2(sqrt(depth), 0.0)) + 2u) & 0x7ffcu | (age & 3u)).x;
     return age < 4u ? -d : d;
 }
 // (6 there: something was laid over it in the last frame.)
@@ -109,8 +109,10 @@ void main() {
     mediump vec3 y = seen(own.rgb), c = max(from_ycc(y), vec3(0.0));
     // (Smoke goes over what stands still, and the history of that is not its own: less of it is kept there, and only what is near this frame's colors. Else a jet of steam was a blur.)
     const bool wafts = min(own.a, min(min(n.a, s.a), min(e.a, w.a))) < 0.0;
-    own.a = abs(own.a), n.a = abs(n.a), s.a = abs(s.a), e.a = abs(e.a), w.a = abs(w.a);
-    float depth = own.a;
+    const highp vec4 roots = vec4(n.a, s.a, e.a, w.a), around = roots * roots;
+    const highp float middle = own.a;
+    highp float depth = middle * middle;
+    
     uint age = 7u;
     if (share.z > 0.5) {
         const mediump vec3 yn = seen(n.rgb), ys = seen(s.rgb), ye = seen(e.rgb), yw = seen(w.rgb);
@@ -138,9 +140,9 @@ void main() {
         c = max(from_ycc(y), vec3(0.0));
         // At an edge the nearest around: its history moves with what is in front. (Only there: along a floor the nearest
         // is always the same neighbor, and its little too much motion would add up over the frames blended.)
-        const float nearest = max(max(n.a, s.a), max(e.a, w.a));
+        const float nearest = max(max(around.x, around.y), max(around.z, around.w));
         vec2 beside = vec2(0.0); // (and what moves is looked up there: here its picture may have nothing yet)
-        if (nearest > depth * 1.1) depth = nearest, beside = n.a == nearest ? vec2(0, -1) : s.a == nearest ? vec2(0, 1) : e.a == nearest ? vec2(1, 0) : vec2(-1, 0);
+        if (nearest > depth * 1.1) depth = nearest, beside = around.x == nearest ? vec2(0, -1) : around.y == nearest ? vec2(0, 1) : around.z == nearest ? vec2(1, 0) : vec2(-1, 0);
         const vec4 last = was_at[v_layer] * vec4(ndc, depth, 1.0);
         vec3 there = last.xyz / last.w;
         const vec3 stood = there;
@@ -151,8 +153,8 @@ void main() {
         if (last.w > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThanEqual(was, vec2(1.0)))) {
             // The same surface when one of the four depths there is what this one's was.
             const float expected = there.z;
-            const vec4 then = textureGather(u_history, vec3(clamp(was * before.xy, vec2(1.0), before.xy - 1.0) * before.zw, float(v_layer)), 3), off = abs(abs(then) - expected);
-            // (Kept as half floats whose last two bits are the age: half a percent of it is lost, and far off, where those have fewer digits, more.)
+            const vec4 then = textureGather(u_history, vec3(clamp(was * before.xy, vec2(1.0), before.xy - 1.0) * before.zw, float(v_layer)), 3), deep = then * then, off = abs(deep - expected);
+            // (Kept as half floats whose last two bits are the age: half a percent of it is lost.)
             const float rounded = kFewest + (mover ? 0.005 * expected : 0.0);
             const highp float apart = max(min(min(off.x, off.y), min(off.z, off.w)) - rounded, 0.0) / max(expected, 1e-7);
             mediump float same = depth > 0.0 ? 1.0 - smoothstep(0.02, 0.06, apart) : 0.0, fresh = share.y;
@@ -166,14 +168,19 @@ void main() {
                 // elsewhere all is as it was. Behind one that is still there, it goes on being seen through it.
                 const vec4 before_it = textureGather(u_left, vec3(clamp(was * left.xy, vec2(1.0), left.xy - 1.0) * left.zw, float(v_layer)), 3);
                 // (Of the sky what is expected may come out a little below 0: nothing at all, 0, is not in front of that.)
-                bool covered = any(greaterThan(abs(before_it), vec4((moves ? 1.03 : 1.02) * max(expected, 0.0))));
-                // (That picture is coarse: its texels reach some pixels past what moved. A solid thing's depth would be in the history: where all four there are this
-                // surface's, it was beside. Else a seam around all that moves began anew in each frame.)
-                if (covered && all(greaterThanEqual(before_it, vec4(0.0))) && max(max(off.x, off.y), max(off.z, off.w)) < 0.02 * expected + kFewest) covered = false;
+                bool covered = any(greaterThan(before_it * before_it, vec4((moves ? 1.03 : 1.02) * max(expected, 0.0))));
+                // (That picture is coarse: its texels reach some pixels past what moved. But a solid thing's depth is in the history, in full detail: with nothing nearer
+                // there it was beside. Nearer in some of the four: an edge, or a leaf that comes and goes with the jitter; that history counts on, held to the colors
+                // around it. Only with all of them nearer was this uncovered. Else a seam around all that moves, and grass all over, began anew in each frame.)
+                if (covered && all(greaterThanEqual(before_it, vec4(0.0)))) {
+                    const bvec4 nearer = greaterThan(deep, vec4(1.02 * max(expected, 0.0) + kFewest));
+                    covered = all(nearer);
+                    if (any(nearer) && !covered) same = 0.0, fresh = 0.2;
+                }
                 // (Of a solid thing that lay on this surface, about as deep, the depths do not tell: there the one texel this was in does.)
                 if (!moves && !covered && screen == 0.0) {
                     const vec4 on_it = texelFetch(u_left, ivec3(clamp(was * left.xy, vec2(0.0), left.xy - 1.0), v_layer), 0);
-                    covered = on_it.w > 0.0 && on_it.z < 1.5 && abs(on_it.w - expected) < 0.02 * expected; // (else a screen)
+                    covered = on_it.w > 0.0 && on_it.z < 1.5 && abs(on_it.w * on_it.w - expected) < 0.02 * expected; // (else a screen)
                 }
                 if (covered) same = 0.0, fresh = 0.8, age = 0u;
             }
@@ -197,7 +204,7 @@ void main() {
 #ifndef HISTORY_ALONE
     mediump vec3 light = c * c;
 #ifdef ADDED
-    light = onto_shown(light, uv, own.a);
+    light = onto_shown(light, uv, middle * middle);
 #endif
     o_color = vec4(share.w > 0.5 ? light : pow(light, vec3(1.0 / 2.2)), 1.0);
 #endif

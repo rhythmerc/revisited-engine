@@ -5,7 +5,7 @@
 // Where a pixel of what stands still was comes from its depth, which the frame has in its alpha, and of what moves from a
 // picture of that alone (movers()); the history has its depth too, and is trusted far where it is the same surface.
 //
-// The app draws its frame into color(), over part(), with jittered()'s views; alpha: the depth, reversed (0: nothing
+// The app draws its frame into color(), over part(), with jittered()'s views; alpha: the square root of the depth, reversed (0: nothing
 // drawn), below 0 where smoke or fog that is seen to move was laid over it. Then movers(), motion() with space warp, and resolve().
 
 #include "render/lenses.h"
@@ -68,7 +68,7 @@ struct TemporalAdded {
 
 class Temporal {
 public:
-    static constexpr SDL_GPUTextureFormat kColor = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT; // linear color; the depth in alpha
+    static constexpr SDL_GPUTextureFormat kColor = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT; // linear color; the depth's square root in alpha: far off a half float keeps no digits of the depth itself, and some GPUs take it for 0
     static constexpr SDL_GPUTextureFormat kMoved = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, kMovedDepth = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; // movers()' targets
 
     // `target`: the format resolve() writes, `srgb`: it encodes sRGB itself. `views`: 2 for both eyes in a pass.

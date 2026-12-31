@@ -6,12 +6,13 @@ bool relit = false; // and glows more or less than in the last frame, by our doi
 mediump float screen = 0.0; // above 0: this is a terminal's screen, and so much of the new frame it wants
 vec3 moved_from(highp sampler2DArray movers, vec4 picture, vec2 uv, float layer, vec3 now, vec3 last) { // picture: its size, one over it
     const vec2 at = clamp(uv * picture.xy, vec2(1.0), picture.xy - 1.0);
-    const vec4 off = abs(textureGather(movers, vec3(at * picture.zw, layer), 3) - now.z); // left below, right below, right above, left above
+    const vec4 roots = textureGather(movers, vec3(at * picture.zw, layer), 3); // left below, right below, right above, left above
+    const vec4 off = abs(roots * abs(roots) - now.z);
     const float least = min(min(off.x, off.y), min(off.z, off.w));
     const ivec2 corner = ivec2(floor(at - 0.5));
     if (least >= 0.03 * now.z) { // or else with what is seen through in front of it: the bird's glass, a curl
         const vec4 front = texelFetch(movers, ivec3(at, int(layer)), 0);
-        mover = -front.w > now.z;
+        mover = front.w < 0.0 && front.w * front.w > now.z;
         relit = mover && (packHalf2x16(vec2(front.y, 0.0)) & 1u) != 0u;
         return mover ? vec3(now.xy - front.xy, last.z) : last;
     }
@@ -19,5 +20,5 @@ vec3 moved_from(highp sampler2DArray movers, vec4 picture, vec2 uv, float layer,
     const vec3 went = texelFetch(movers, ivec3(corner + to, int(layer)), 0).xyz;
     if (went.z > 1.5) { screen = went.z - 2.0; return last; }
     mover = true, relit = (packHalf2x16(vec2(went.y, 0.0)) & 1u) != 0u;
-    return now - went;
+    return vec3(now.xy - went.xy, now.z * (1.0 - went.z));
 }

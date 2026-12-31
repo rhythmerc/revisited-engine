@@ -75,7 +75,7 @@ Errors run(GpuContext& gpu, const Setup& s, int frames) {
             // (half floats of 0..1, normal ones: enough for these)
             const auto half = [](float x) { int e; const float man = std::frexp(x, &e); return Uint16((e + 14) << 10 | int((man * 2 - 1) * 1024)); };
             Uint16* const p = px + (r * n + c) * 4;
-            p[0] = p[1] = p[2] = half(s.added > 0 ? v / 2 : v), p[3] = s.depth > 0 ? half(s.depth) : Uint16(0);
+            p[0] = p[1] = p[2] = half(s.added > 0 ? v / 2 : v), p[3] = s.depth > 0 ? half(std::sqrt(s.depth)) : Uint16(0);
         }
         SDL_UnmapGPUTransferBuffer(device, up);
         SDL_GPUCommandBuffer* const cmd = SDL_AcquireGPUCommandBuffer(device);
