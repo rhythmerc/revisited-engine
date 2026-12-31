@@ -43,6 +43,7 @@ layout(location = 1) out highp vec4 o_history;
 #include "temporal_added.glsl"
 #endif
 
+const highp float kFewest = 6.0 / 16777216.0; // six of a half float's smallest steps
 const mediump float OWN_MOVES = 0.8; // how much of the trust below goes as a thing moves by itself, two pixels a frame: its light changes, too
 
 // Luma and two chromas: the colors around a pixel vary mostly in luma, so a box in these fits them closely.
@@ -151,7 +152,9 @@ void main() {
             // The same surface when one of the four depths there is what this one's was.
             const float expected = there.z;
             const vec4 then = textureGather(u_history, vec3(clamp(was * before.xy, vec2(1.0), before.xy - 1.0) * before.zw, float(v_layer)), 3), off = abs(abs(then) - expected);
-            const mediump float apart = min(min(off.x, off.y), min(off.z, off.w)) / max(expected, 1e-5);
+            // (Kept as half floats whose last two bits are the age: half a percent of it is lost, and far off, where those have fewer digits, more.)
+            const float rounded = kFewest + (mover ? 0.005 * expected : 0.0);
+            const highp float apart = max(min(min(off.x, off.y), min(off.z, off.w)) - rounded, 0.0) / max(expected, 1e-7);
             mediump float same = depth > 0.0 ? 1.0 - smoothstep(0.02, 0.06, apart) : 0.0, fresh = share.y;
             const bool moves = mover;
             if (relit) screen = 0.3; //
@@ -164,9 +167,14 @@ void main() {
                 const vec4 before_it = textureGather(u_left, vec3(clamp(was * left.xy, vec2(1.0), left.xy - 1.0) * left.zw, float(v_layer)), 3);
                 // (Of the sky what is expected may come out a little below 0: nothing at all, 0, is not in front of that.)
                 bool covered = any(greaterThan(abs(before_it), vec4((moves ? 1.03 : 1.02) * max(expected, 0.0))));
-                // (That picture has only what was to be seen: solid, it was what this pixel showed, however near it lay. A thing on the floor left itself there.)
-                if (!moves && !covered && screen == 0.0 && any(greaterThan(before_it, vec4(0.0))))
-                    covered = any(bvec4(uvec4(greaterThan(before_it, vec4(0.0))) * uvec4(lessThan(textureGather(u_left, vec3(clamp(was * left.xy, vec2(1.0), left.xy - 1.0) * left.zw, float(v_layer)), 2), vec4(1.5))))); // (else a screen)
+                // (That picture is coarse: its texels reach some pixels past what moved. A solid thing's depth would be in the history: where all four there are this
+                // surface's, it was beside. Else a seam around all that moves began anew in each frame.)
+                if (covered && all(greaterThanEqual(before_it, vec4(0.0))) && max(max(off.x, off.y), max(off.z, off.w)) < 0.02 * expected + kFewest) covered = false;
+                // (Of a solid thing that lay on this surface, about as deep, the depths do not tell: there the one texel this was in does.)
+                if (!moves && !covered && screen == 0.0) {
+                    const vec4 on_it = texelFetch(u_left, ivec3(clamp(was * left.xy, vec2(0.0), left.xy - 1.0), v_layer), 0);
+                    covered = on_it.w > 0.0 && on_it.z < 1.5 && abs(on_it.w - expected) < 0.02 * expected; // (else a screen)
+                }
                 if (covered) same = 0.0, fresh = 0.8, age = 0u;
             }
 #endif
