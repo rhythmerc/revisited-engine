@@ -216,7 +216,8 @@ void main() {
                 if (age < 7u) young = 1.0 / float(age + 1u);
             }
             const mediump float still = (relit ? 0.0 : 1.0) * (wafts ? fract(motion.z) * same : was_laid ? 0.0 : same) * mix(1.0, motion.w, moving) * trust;
-            const mediump vec3 most = deviation * mix(reach.y, reach.x, still) + reach.z * still;
+            // (`reach.z` is the display's range: in the dark as much is brighter than all there is, and what was bright and has gone by left a trail on a black wall.)
+            const mediump vec3 most = deviation * mix(reach.y, reach.x, still) + reach.z * still * clamp(mean.x * 4.0, 0.1, 1.0);
             const mediump vec3 held = clamp(to_ycc(history_at(was)), mean - most, mean + most);
             c = max(from_ycc(mix(held, y, mix(fresh, max(mix(share.x * (wafts ? floor(motion.z) : 1.0) * counts, motion.x, moving), max(screen, young)), same))), vec3(0.0));
         }

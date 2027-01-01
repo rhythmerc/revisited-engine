@@ -39,7 +39,7 @@ struct TemporalOptions {
     float fresh = 0.4f;   // and where it is not
     float clamp = 1.25f;  // how far from the new frame's colors the history may be, standard deviations: elsewhere
     float trusted = 4;    // and on the same surface
-    float floor = 0.1f;   // and there this much more, of the display's range: a glint this frame missed is kept
+    float floor = 0.1f;   // and there this much more, of the display's range: a glint this frame missed is kept (less where it is dark around: below a quarter of that range, down to a tenth of this)
     float spread = -1;    // the jitter's reach, of a pixel (below 0: half of one with MSAA, else all of it)
     // How fast a sample's weight falls with its distance from the pixel's middle: higher is sharper. Lower
     // is steadier: an edge steps less from pixel to pixel as the head moves. 12 was chosen in a headset, with no RCAS.
