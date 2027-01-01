@@ -5,7 +5,7 @@
 // places and depths in full.
 // UPSCALE: the history and what is shown are larger than the frame. Each of their pixels takes the frame's samples around it,
 // where the jitter put them, and the new frame counts for less the farther its nearest sample is.
-// STILL: nothing moves by itself here, nor did in the last frame (render/moving_parts.h). (That code costs an Adreno 740 0.8 ms of 5.3, both eyes at 2016 x 2112, even where it is skipped.)
+// STILL: nothing moves by itself here, nor did in the last frame (render/moving_parts.h). (That code costs an Adreno 740 2.5 ms of 6.7, both eyes at 2016 x 2112, and a part of that even where it is skipped.)
 // ADDED: an app lays something of its own onto the frame's samples, or onto what is shown but not into the history, in this very pass
 // (Temporal::set_added): drawn over it afterwards that costs a tiled GPU another way of the whole picture through its tiles. The app's code
 // is its temporal_added.glsl, compiled into this by `compile_shaders.py --added`; docs/dev/RENDERING.md says what it has to have.
@@ -59,9 +59,10 @@ mediump vec3 history_at(vec2 uv) {
     const float layer = float(v_layer);
     const vec2 p = uv * before.xy, last = before.xy - 0.5;
     if (reach.w < 0.5) return textureLod(u_history, vec3(clamp(p, vec2(0.5), last) * before.zw, layer), 0.0).rgb;
-    const vec2 c = floor(p - 0.5) + 0.5, f = p - c;
-    const vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    const vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+    const vec2 c = floor(p - 0.5) + 0.5;
+    const mediump vec2 f = p - c;
+    const mediump vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const mediump vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
     const vec2 at0 = max(c - 1.0, vec2(0.5)) * before.zw, at3 = min(c + 2.0, last) * before.zw, at12 = clamp(c + w2 / w12, vec2(0.5), last) * before.zw;
     const mediump float m = w12.x * w12.y, l = w0.x * w12.y, r = w3.x * w12.y, t = w12.x * w0.y, b = w12.x * w3.y;
     mediump vec3 sum = textureLod(u_history, vec3(at12, layer), 0.0).rgb * m;
@@ -95,12 +96,12 @@ void main() {
     const highp vec2 from = uv * (part.zw - part.xy + 1.0) + up.xy;
     const ivec2 nearby = ivec2(floor(from)), here = nearby + ivec2(part.xy);
     const mediump vec2 off_by = vec2(nearby) + 0.5 - from; // the nearest sample from here
-    vec4 own = LOOK(0, 0);
+    mediump vec4 own = LOOK(0, 0);
 #else
     const ivec2 here = ivec2(gl_FragCoord.xy) + ivec2(part.xy);
-    vec4 own = texelFetch(u_color, ivec3(here, v_layer), 0);
+    mediump vec4 own = texelFetch(u_color, ivec3(here, v_layer), 0);
 #endif
-    vec4 n = LOOK(0, -1), s = LOOK(0, 1), e = LOOK(1, 0), w = LOOK(-1, 0);
+    mediump vec4 n = LOOK(0, -1), s = LOOK(0, 1), e = LOOK(1, 0), w = LOOK(-1, 0);
 #ifdef ADDED
     if (adds_to_frame()) {
         own.rgb = onto_frame(own.rgb, here);
@@ -110,7 +111,7 @@ void main() {
     mediump vec3 y = seen(own.rgb), c = max(from_ycc(y), vec3(0.0));
     // (Smoke goes over what stands still, and the history of that is not its own: less of it is kept there, and only what is near this frame's colors. Else a jet of steam was a blur.)
     const bool wafts = min(own.a, min(min(n.a, s.a), min(e.a, w.a))) < 0.0;
-    const highp vec4 roots = vec4(n.a, s.a, e.a, w.a), around = roots * roots;
+    const mediump vec4 roots = abs(vec4(n.a, s.a, e.a, w.a));
     const highp float middle = own.a;
     highp float depth = middle * middle;
     
@@ -141,16 +142,36 @@ void main() {
         c = max(from_ycc(y), vec3(0.0));
         // At an edge the nearest around: its history moves with what is in front. (Only there: along a floor the nearest
         // is always the same neighbor, and its little too much motion would add up over the frames blended.)
-        const float nearest = max(max(around.x, around.y), max(around.z, around.w));
+        const mediump float nearest = max(max(roots.x, roots.y), max(roots.z, roots.w)), farthest = min(min(roots.x, roots.y), min(roots.z, roots.w)), own_ = abs(own.a);
         vec2 beside = vec2(0.0); // (and what moves is looked up there: here its picture may have nothing yet)
-        if (nearest > depth * 1.1) depth = nearest, beside = around.x == nearest ? vec2(0, -1) : around.y == nearest ? vec2(0, 1) : around.z == nearest ? vec2(1, 0) : vec2(-1, 0);
+        highp float root_ = own_;
+        if (nearest > own_ * 1.0488) root_ = nearest, beside = roots.x == nearest ? vec2(0, -1) : roots.y == nearest ? vec2(0, 1) : roots.z == nearest ? vec2(1, 0) : vec2(-1, 0);
+        depth = root_ * root_;
         const vec4 last = was_at[v_layer] * vec4(ndc, depth, 1.0);
         vec3 there = last.xyz / last.w;
         const vec3 stood = there;
 #ifndef STILL
         if (movers.x > 0.0) there = moved_from(u_movers, movers, uv + beside / (part.zw - part.xy + 1.0), float(v_layer), vec3(ndc, depth), there);
 #endif
+        // What the test of thin things (below) needs of the frame, worked out before the history is looked at and in half precision: what is kept over those looks takes
+        // registers, and with many of them an Adreno works on fewer pixels at once (14 for 8: 6.1 ms of this pass for 4.2).
+        mediump vec3 of = vec3(0.0); // the nearest and the farthest that meet here, and this one's own: over the depth looked for
+        mediump float slides = 1.0;  // less, the more what is behind slides along what is in front: 0 from two pixels on
+        if (thin.x > 0.0) {
+            of = vec3(max(own_, nearest), min(own_, farthest), own_) * (1.0 / max(root_, 3e-5));
+            of *= of;
+            if (of.x > 1.01 * of.z) {
+                const highp vec3 behind = last.xyw + was_at[v_layer][2].xyw * (middle * middle - depth);
+                slides = 1.0 - smoothstep(0.5, 2.0, length((behind.xy / max(behind.z, 1e-6) - there.xy) * size.xy) * 0.5);
+            }
+        }
         const vec2 was = vec2(there.x, -there.y) * 0.5 + 0.5;
+        const mediump float moving = min(length((was - uv) * size.xy) * motion.y, 1.0);
+#ifndef STILL
+        const mediump float trust = mover ? 1.0 - OWN_MOVES * min(min(length((there.xy - stood.xy) * size.xy), length((there.xy - ndc) * size.xy)) * 0.25, 1.0) : 1.0;
+#else
+        const mediump float trust = 1.0;
+#endif
         if ((last.w > 0.0 || mover) && all(greaterThanEqual(was, vec2(0.0))) && all(lessThanEqual(was, vec2(1.0)))) {
             // The same surface when one of the four depths there is what this one's was.
             const float expected = there.z;
@@ -164,16 +185,12 @@ void main() {
             if (moves) same = 1.0 - smoothstep(0.004, 0.015, apart); // (what moves passes close before itself: an arm, a lapel)
             // What is thinner than a pixel is in some frames and not in others, by the jitter, and so is what is behind it: grass, a mast. The history there is a mix
             // of both, and either's. It counts as this pixel's own if its depths are no nearer and no farther than what meets here now.
+            // (Behind, and all that was here in front: something wide may have gone by, and would leave a trail. Only what slides over what is behind it does: by
+            // how many pixels, their depths say. Grass on its ground hardly does.)
             mediump float meets = 0.0;
-            if (thin.x > 0.0) {
-                const highp float own_ = middle * middle, nearer_ = max(own_, nearest), farther_ = min(own_, min(min(around.x, around.y), min(around.z, around.w))), then_ = expected / max(depth, 1e-9);
-                if (nearer_ > 1.01 * farther_ && all(lessThan(deep, vec4(nearer_ * then_ * 1.02 + kFewest))) && all(greaterThan(deep, vec4(farther_ * then_ * 0.98 - kFewest)))) meets = thin.x;
-                // (Behind, and all that was here in front: something wide may have gone by, and would leave a trail. Only what slides over what is behind it does: by
-                // how many pixels, their depths say. Grass on its ground hardly does.)
-                if (meets > 0.0 && nearer_ > 1.01 * own_ && all(greaterThan(deep, vec4(own_ * then_ * 1.02 + kFewest)))) {
-                    const vec4 behind = was_at[v_layer] * vec4(ndc, own_, 1.0);
-                    meets *= 1.0 - smoothstep(0.5, 2.0, length((behind.xy / max(behind.w, 1e-6) - there.xy) * size.xy) * 0.5);
-                }
+            {
+                const mediump vec2 ends = vec2(max(max(deep.x, deep.y), max(deep.z, deep.w)), min(min(deep.x, deep.y), min(deep.z, deep.w))) * (1.0 / max(expected, 1e-9)); // the nearest and the farthest of the four, over the one expected
+                if (of.x > 1.01 * of.y && ends.x < of.x * 1.02 && ends.y >= of.y * 0.98) meets = thin.x * (of.x > 1.01 * of.z && ends.y > of.z * 1.02 ? slides : 1.0);
             }
 #ifndef STILL
             if (left.x > 0.0) {
@@ -210,7 +227,7 @@ void main() {
                 age = age >= 5u ? 7u : age + 1u;
                 if (age < 7u) young = 1.0 / float(age + 1u);
             }
-            const mediump float moving = min(length((was - uv) * size.xy) * motion.y, 1.0), still = (relit ? 0.0 : 1.0) * (wafts ? fract(motion.z) * same : was_laid ? 0.0 : same) * mix(1.0, motion.w, moving) * (moves ? 1.0 - OWN_MOVES * min(min(length((there.xy - stood.xy) * size.xy), length((there.xy - ndc) * size.xy)) * 0.25, 1.0) : 1.0);
+            const mediump float still = (relit ? 0.0 : 1.0) * (wafts ? fract(motion.z) * same : was_laid ? 0.0 : same) * mix(1.0, motion.w, moving) * trust;
             const mediump vec3 most = deviation * mix(reach.y, reach.x, still) + reach.z * still;
             const mediump vec3 held = clamp(to_ycc(history_at(was)), mean - most, mean + most);
             c = max(from_ycc(mix(held, y, mix(fresh, max(mix(share.x * (wafts ? floor(motion.z) : 1.0) * counts, motion.x, moving), max(screen, young)), same))), vec3(0.0));

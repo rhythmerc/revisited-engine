@@ -11,6 +11,7 @@ vec3 moved_from(highp sampler2DArray movers, vec4 picture, vec2 uv, float layer,
     const float least = min(min(off.x, off.y), min(off.z, off.w));
     const ivec2 corner = ivec2(floor(at - 0.5));
     if (least >= 0.03 * now.z) { // or else with what is seen through in front of it: the bird's glass, a curl
+        if (min(min(roots.x, roots.y), min(roots.z, roots.w)) >= 0.0) return last; // (none: the texel below is one of the four)
         const vec4 front = texelFetch(movers, ivec3(at, int(layer)), 0);
         mover = front.w < 0.0 && front.w * front.w > now.z;
         relit = mover && (packHalf2x16(vec2(front.y, 0.0)) & 1u) != 0u;

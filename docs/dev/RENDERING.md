@@ -111,8 +111,9 @@ as large as the frame or larger. It is not used by the 3D renderer above: an app
    and the alpha made negative there (`TemporalOptions::wafts`).
 2. `movers()`: what moved by itself, drawn once more, with where it was (`shaders/movers.frag`). What stands still needs nothing.
    Give it balls around what it draws (`where`): `resolve()` then has the shader that looks things that move up only there and where they
-   were (`render/moving_parts.*`), and a cheaper one elsewhere. ✔ Adreno 740, both eyes at 2016 x 2112: 6.4 ms with that shader in
-   all of the view, 5.0 with it in a quarter, 4.65 with nothing moving. The camera's own movement needs neither.
+   were (`render/moving_parts.*`), and a cheaper one elsewhere. ✔ Adreno 740, both eyes at 2016 x 2112: 6.7 ms with that shader in
+   all of the view, 4.2 with nothing moving. It is bound by what it works out, not by memory: what is kept over its looks at
+   pictures costs registers, and with more than 8 of them that GPU works on fewer pixels at once (14: 6.1 ms for 4.2). The camera's own movement needs neither.
 3. `motion()`: space warp's motion and depth, from the same two pictures (`xr::Session::SpaceWarpTargets`).
 4. `resolve()`: the target. Its `over` draws onto that in the same pass; `sharpen` is AMD's RCAS; `lenses` (`render/lenses.*`,
    from `xr::Session::lens_area`) leaves out what a headset's lenses do not show, `density` shades less towards the edges.
