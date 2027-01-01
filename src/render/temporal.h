@@ -64,7 +64,7 @@ struct TemporalOptions {
 // What an app lays onto the frame's samples, or onto what is shown, inside Temporal::resolve()'s pass, with code of its own (set_added).
 struct TemporalAdded {
     bool is = false;                                        // that code is used in this frame (not with RCAS: then draw `over`)
-    std::span<const SDL_GPUTextureSamplerBinding> pictures; // its samplers, as many as set_added was told: set 2, from binding 4 on
+    std::span<const SDL_GPUTextureSamplerBinding> pictures; // its samplers, as many as set_added was told: set 2, from binding 3 on
     std::span<const std::byte> numbers;                     // its uniforms: set 3, binding 1
     SDL_GPUTexture* frame = nullptr;                        // the frame with more laid on it than color() has, as large and in the same place: used instead
 };
@@ -101,10 +101,9 @@ public:
     // picture (kMoved, and a kMovedDepth cleared to 0), with shaders/movers.frag or one that writes the same. `draw` gets the
     // pass with the fragment shader's sampler 0 (color()) and uniforms 0 bound, and the views now and in the last frame, neither
     // with jitter. It is not called in the first frame. Call this only if something moved.
-    // `where`: balls that hold all that is drawn (in either frame it is in). resolve() then has its dearer shader, by which what moves
-    // finds its way back, only there and where it was: a sixth of its time on an Adreno 740. None: all of the view is taken to move.
+    // resolve() then has its dearer shader, by which what moves finds its way back, only in those cells of the view that have some of it (render/moving_parts.h).
     using DrawMovers = std::function<void(SDL_GPURenderPass* pass, const EyeViews& now, const EyeViews& last)>;
-    void movers(SDL_GPUCommandBuffer* cmd, const EyeViews& views, const DrawMovers& draw, std::span<const Ball> where = {});
+    void movers(SDL_GPUCommandBuffer* cmd, const EyeViews& views, const DrawMovers& draw);
     // Space warp's pictures (xr::Session::SpaceWarpTargets) from color()'s depths, before resolve(): each texel's
     // movement since the last frame, of what is nearest in and around it, and its depth. No geometry is drawn again.
     void motion(SDL_GPUCommandBuffer* cmd, const EyeViews& views, SDL_GPUTexture* motion, SDL_GPUTexture* depth, SDL_GPUTextureFormat motion_format, SDL_GPUTextureFormat depth_format, int width, int height);
@@ -133,7 +132,8 @@ public:
     void shifted(const Vec3& by);
     void restart() { valid_ = false; } // the history is of no use any more
 
-    float moving_share() const { return moving_share_; } // of the last resolve()'s view: what had that shader
+    bool by_cells = true;                     // false: that shader in all of the view if anything moves (to compare)
+    SDL_GPUTexture* moving_cells() const { return moves_; } // R8, a texel a cell, a layer a view: 1 where something moves; of the last movers()
 
     // Clip space of `now` -> of `last`, for what stands still (from the eye of `now`).
     static Mat4 between(const Mat4& now, const Mat4& last, const Vec3& eye);
@@ -154,22 +154,19 @@ private:
     SDL_GPUGraphicsPipeline *pipeline_[2][2][3] = {}, *history_alone_[2][3] = {};
     SDL_GPUGraphicsPipeline* added_[2][2][3] = {}; // as pipeline_, with the app's code
     Uint32 added_pictures_ = 0;
-    SDL_GPUGraphicsPipeline *sharpen_ = nullptr, *motion_ = nullptr;
+    SDL_GPUGraphicsPipeline *sharpen_ = nullptr, *motion_ = nullptr, *cells_ = nullptr;
     SDL_GPUSampler *point_ = nullptr, *linear_ = nullptr;
     SDL_GPUTexture *color_ = nullptr, *history_[2] = {};
-    SDL_GPUTexture *moved_[2] = {}, *moved_depth_ = nullptr;
+    SDL_GPUTexture *moved_ = nullptr, *moved_depth_ = nullptr, *moves_ = nullptr;
     float moved_size_[4] = {};   // of the part drawn, and one over all; 0: nothing moved
-    float moved_before_[4] = {}; // and the last frame's
     EyeViews before_;
     bool valid_ = false;
-    std::vector<Ball> where_[2];         // of what moves: in this frame, in the last
-    std::vector<std::array<float, 4>> corners_; // what the buffer has
+    Outline2 outline_[2];                // what the buffer is made for
+    Uint32 whole_ = 0, corners_ = 0;     // what it has: ViewCells
     SDL_GPUBuffer* corners_buffer_ = nullptr;
     SDL_GPUTransferBuffer* corners_up_ = nullptr;
-    Uint32 still_ = 0;                   // of the corners
-    float moving_share_ = 0;
-    static constexpr Uint32 kMostCorners = 6144;
-    void divide(SDL_GPUCommandBuffer* cmd, const EyeViews& views); // corners_
+    static constexpr Uint32 kMostCorners = 8192;
+    void divide(SDL_GPUCommandBuffer* cmd); // the corners
     float jitter_[2] = {}; // pixels
     unsigned step_ = 0;
 };

@@ -67,7 +67,7 @@ VULKAN_SHADERS = [("temporal_vert", "temporal.vert", []), ("temporal_vert_multiv
                   ("movers_frag", "movers.frag", []), ("occlusion_frag", "occlusion.frag", []), ("occlusion_blur_frag", "occlusion_blur.frag", []),
                   ("occlusion_frag_multiview", "occlusion.frag", ["MULTIVIEW"]), ("occlusion_blur_frag_multiview", "occlusion_blur.frag", ["MULTIVIEW"]),
                   ("lenses_vert", "lenses.vert", []), ("lenses_vert_multiview", "lenses.vert", ["MULTIVIEW"]),
-                  ("parts_vert", "parts.vert", []), ("parts_vert_multiview", "parts.vert", ["MULTIVIEW"])]
+                  ("temporal_parts_frag", "temporal_parts.frag", []), ("parts_vert", "parts.vert", []), ("parts_vert_multiview", "parts.vert", ["MULTIVIEW"])]
 
 
 def run(*args):

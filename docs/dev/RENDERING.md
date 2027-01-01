@@ -110,10 +110,12 @@ as large as the frame or larger. It is not used by the 3D renderer above: an app
    mip levels lowered by `bias()`. Linear color; alpha: the depth, reversed. Smoke or fog that is seen to move is laid onto it
    and the alpha made negative there (`TemporalOptions::wafts`).
 2. `movers()`: what moved by itself, drawn once more, with where it was (`shaders/movers.frag`). What stands still needs nothing.
-   Give it balls around what it draws (`where`): `resolve()` then has the shader that looks things that move up only there and where they
-   were (`render/moving_parts.*`), and a cheaper one elsewhere. ✔ Adreno 740, both eyes at 2016 x 2112: 6.7 ms with that shader in
-   all of the view, 4.2 with nothing moving. It is bound by what it works out, not by memory: what is kept over its looks at
-   pictures costs registers, and with more than 8 of them that GPU works on fewer pixels at once (14: 6.1 ms for 4.2). The camera's own movement needs neither.
+   From that picture the GPU marks which of 24 x 24 cells of the view have some of it (`shaders/temporal_parts.frag`), and `resolve()` has the
+   shader that looks things that move up only in those (`shaders/parts.vert` leaves out the others), a cheaper one elsewhere. What a mover
+   uncovered may be anywhere: each pixel of the history says whether something that moves was there, in the last bits of its depth.
+   ✔ Adreno 740, both eyes at 2016 x 2112: 6.3 ms with that shader in all of the view, 5.3 with it in what moves among swaying plants, and 0.13
+   for the cells. It is bound by what it works out, not by memory: what is kept over its looks at pictures costs registers, and with more
+   than 8 of them that GPU works on fewer pixels at once (14: 6.1 ms for 4.2). The camera's own movement needs neither.
 3. `motion()`: space warp's motion and depth, from the same two pictures (`xr::Session::SpaceWarpTargets`).
 4. `resolve()`: the target. Its `over` draws onto that in the same pass; `sharpen` is AMD's RCAS; `lenses` (`render/lenses.*`,
    from `xr::Session::lens_area`) leaves out what a headset's lenses do not show, `density` shades less towards the edges.
@@ -131,7 +133,7 @@ What an app lays over the picture can go in with `resolve()`'s own pass, which o
 
 - It writes `temporal_added.glsl`: `bool adds_to_frame()`, `vec3 onto_frame(vec3 c, ivec2 at)` (onto each of the frame's samples, before they
   are blended with the history), `mediump vec3 onto_shown(mediump vec3 light, highp vec2 uv, highp float depth)` (onto what is shown, not into
-  the history). Its samplers start at set 2, binding 4; its uniforms are set 3, binding 1; `u_color`, `part` and `v_layer` are the pass's.
+  the history). Its samplers start at set 2, binding 3; its uniforms are set 3, binding 1; `u_color`, `part` and `v_layer` are the pass's.
 - `compile_shaders.py --added FOLDER NAMESPACE HEADER` compiles the pass with it into a header with the table `temporal_added`. The header holds a
   hash of the engine's sources: after a change to those it does not build until it is made again.
 - `set_added(NAMESPACE::temporal_added, pictures)` once, then a `TemporalAdded` with each `resolve()`. Its `frame` puts another picture in

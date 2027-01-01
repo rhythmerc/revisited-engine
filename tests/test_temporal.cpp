@@ -30,7 +30,7 @@ struct Setup {
     int views = 1;
     float moves = 0;           // of what is shown, pixels a frame
     float sharpen = 0;
-    enum { None, Anywhere, InPart } movers = None; // something else moves by itself, and where that is
+    enum { None, Anywhere } movers = None; // something else may move by itself
     float depth = 0.25f;       // reversed; 0: the sky
     float added = 0;           // an app's own code in the pass (shaders/temporal_added.glsl): so much green light onto what is shown, right of the middle. The frame is then half as
                                // bright as it should be, in a picture of the test's own, and that code makes the samples right again
@@ -92,8 +92,7 @@ Errors run(GpuContext& gpu, const Setup& s, int frames) {
             for (int layer = 0; layer < s.views; layer++) clear.layer_or_depth_plane = Uint32(layer), SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr));
         }
         // (One depth everywhere: identity views leave it as it is.)
-        const Ball ball{{0.4f, 0.4f, 0.5f}, 0.2f};
-        if (s.movers != Setup::None) temporal.movers(cmd, views, [](auto&&...) {}, s.movers == Setup::InPart ? std::span<const Ball>(&ball, 1) : std::span<const Ball>{});
+        if (s.movers != Setup::None) temporal.movers(cmd, views, [](auto&&...) {});
         const SDL_GPUTextureSamplerBinding pictures[1] = {{twice, nearest}};
         const float numbers[4] = {s.added, 1, 0, 0};
         temporal.resolve(cmd, views, target, options, {}, s.added > 0 ? TemporalAdded{true, pictures, std::as_bytes(std::span(numbers)), dim} : TemporalAdded{});
@@ -164,10 +163,10 @@ TEST(temporal_gpu_nears_the_true_picture) {
         SKIP("no GPU that takes SPIR-V");
     }
     struct { const char* what; Setup setup; float least; } const all[] = {
-        {"as large as drawn", {128, 128}, 0.5f}, {"enlarged 2x", {96, 192}, 0.5f}, {"enlarged 1.5x, moving", {128, 192, 1, 0.7f}, 0.8f}, {"the same sky, as something moves", {128, 192, 1, 0.7f, 0, Setup::Anywhere, 0}, 0.8f}, {"and in a part of the view", {128, 192, 1, 0.7f, 0, Setup::InPart, 0}, 0.8f},
+        {"as large as drawn", {128, 128}, 0.5f}, {"enlarged 2x", {96, 192}, 0.5f}, {"enlarged 1.5x, moving", {128, 192, 1, 0.7f}, 0.8f}, {"the same sky, as something moves", {128, 192, 1, 0.7f, 0, Setup::Anywhere, 0}, 0.8f},
         {"enlarged 2x, sharpened", {96, 192, 1, 0, 0.5f}, 0.6f},
         {"with an app's own added, as large as drawn", {128, 128, 1, 0, 0, Setup::None, 0.25f, 0.03f}, 0.5f}, {"the same, enlarged 2x", {96, 192, 1, 0, 0, Setup::None, 0.25f, 0.03f}, 0.5f},
-        {"the same, as something moves", {128, 192, 1, 0.7f, 0, Setup::InPart, 0.25f, 0.03f}, 0.8f},
+        {"the same, as something moves", {128, 192, 1, 0.7f, 0, Setup::Anywhere, 0.25f, 0.03f}, 0.8f},
 #ifdef SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VIEW_COUNT_NUMBER
         {"both eyes, enlarged 2x", {96, 192, 2}, 0.5f},
 #endif

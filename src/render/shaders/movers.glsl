@@ -2,6 +2,7 @@
 // moved (movers.frag) where that has a point about as deep as this one (it may be half as large and
 // has no jitter: at a hundredth, slanted sides were not found and were taken to stand still).
 bool mover = false; // it is of what moves
+bool through = false; // and seen through: the depth is that of what is behind
 bool relit = false; // and glows more or less than in the last frame, by our doing
 mediump float screen = 0.0; // above 0: this is a terminal's screen, and so much of the new frame it wants
 vec3 moved_from(highp sampler2DArray movers, vec4 picture, vec2 uv, float layer, vec3 now, vec3 last) { // picture: its size, one over it
@@ -13,7 +14,7 @@ vec3 moved_from(highp sampler2DArray movers, vec4 picture, vec2 uv, float layer,
     if (least >= 0.03 * now.z) { // or else with what is seen through in front of it: the bird's glass, a curl
         if (min(min(roots.x, roots.y), min(roots.z, roots.w)) >= 0.0) return last; // (none: the texel below is one of the four)
         const vec4 front = texelFetch(movers, ivec3(at, int(layer)), 0);
-        mover = front.w < 0.0 && front.w * front.w > now.z;
+        mover = through = front.w < 0.0 && front.w * front.w > now.z;
         relit = mover && (packHalf2x16(vec2(front.y, 0.0)) & 1u) != 0u;
         return mover ? vec3(now.xy - front.xy, last.z) : last;
     }

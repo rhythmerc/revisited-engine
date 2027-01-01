@@ -1,6 +1,6 @@
 // What tests/test_temporal.cpp adds in the temporal upscaler's pass (temporal.frag, ADDED): the frame's samples made as bright as a
 // picture of the test's own says, and green light onto what is shown.
-layout(set = 2, binding = 4) uniform highp sampler2DArray u_bright;
+layout(set = 2, binding = 3) uniform highp sampler2DArray u_bright;
 layout(set = 3, binding = 1) uniform Added { vec4 numbers; }; // the green; 1: onto the frame's samples, too
 
 bool adds_to_frame() { return numbers.y > 0.5; }

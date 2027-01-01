@@ -5,7 +5,8 @@
 // places and depths in full.
 // UPSCALE: the history and what is shown are larger than the frame. Each of their pixels takes the frame's samples around it,
 // where the jitter put them, and the new frame counts for less the farther its nearest sample is.
-// STILL: nothing moves by itself here, nor did in the last frame (render/moving_parts.h). (That code costs an Adreno 740 2.5 ms of 6.7, both eyes at 2016 x 2112, and a part of that even where it is skipped.)
+// STILL: nothing moves by itself here (render/moving_parts.h). What something uncovered may be anywhere near: the history says where what moves was.
+// (What is for moving things costs an Adreno 740 2.5 ms of 6.7, both eyes at 2016 x 2112, and a part of that even where it is skipped.)
 // ADDED: an app lays something of its own onto the frame's samples, or onto what is shown but not into the history, in this very pass
 // (Temporal::set_added): drawn over it afterwards that costs a tiled GPU another way of the whole picture through its tiles. The app's code
 // is its temporal_added.glsl, compiled into this by `compile_shaders.py --added`; docs/dev/RENDERING.md says what it has to have.
@@ -15,7 +16,6 @@ layout(location = 0) flat in int v_layer;
 layout(set = 2, binding = 0) uniform mediump sampler2DArray u_color;   // linear; alpha: the square root of the depth (reversed: 0 nothing drawn); below 0: smoke or fog that is seen to move was laid over it
 layout(set = 2, binding = 1) uniform mediump sampler2DArray u_history; // square roots; alpha: its depth's, too
 layout(set = 2, binding = 2) uniform highp sampler2DArray u_movers;  // what moved by itself (movers.frag)
-layout(set = 2, binding = 3) uniform highp sampler2DArray u_left;    // and in the last frame
 #include "movers.glsl"
 
 layout(set = 3, binding = 0) uniform Temporal {
@@ -30,7 +30,6 @@ layout(set = 3, binding = 0) uniform Temporal {
     vec4 near, far, corners; // the samples' weights: own, above, below, right; left; the corners
     vec4 up;                 // UPSCALE: the jitter, the frame's pixels; how fast a sample's weight falls; and the new frame's share
     vec4 movers;             // the size of u_movers and one over it; 0: nothing moved
-    vec4 left;               // u_left's
     vec4 thin;               // x: how much a history is trusted that is one of the things that meet in this pixel; 0: not asked
 };
 #ifdef HISTORY_ALONE // (temporal_sharpen.frag then writes the target)
@@ -72,12 +71,12 @@ mediump vec3 history_at(vec2 uv) {
     return max(sum / (m + l + r + t + b), vec3(0.0));
 }
 
-// How many frames are in the history since what moves uncovered it: 0..7 (7: enough, or nothing has uncovered it), in the sign of the depth's square root and its half float's last two bits (0.4% of the depth at the most).
+// How many frames are in the history since what moves uncovered it: 0..4, or 7: enough, or nothing has uncovered it. In the sign of the depth's square root and its half float's last two bits (0.4% of the depth at the most).
 highp float aged(highp float depth, uint age) {
     const highp float d = unpackHalf2x16((packHalf2x16(vec2(sqrt(depth), 0.0)) + 2u) & 0x7ffcu | (age & 3u)).x;
     return age < 4u ? -d : d;
 }
-// (6 there: something was laid over it in the last frame.)
+// (5: the last frame had something there that moves by itself, 6: something was laid over it. Both count as enough.)
 uint age_of(highp float a) { return (packHalf2x16(vec2(abs(a), 0.0)) & 3u) + (a < 0.0 ? 0u : 4u); }
 
 #define LOOK(x, y) texelFetch(u_color, ivec3(clamp(here + ivec2(x, y), ivec2(part.xy), ivec2(part.zw)), v_layer), 0)
@@ -178,7 +177,7 @@ void main() {
             const vec4 then = textureGather(u_history, vec3(clamp(was * before.xy, vec2(1.0), before.xy - 1.0) * before.zw, float(v_layer)), 3), deep = then * then, off = abs(deep - expected);
             // (Kept as half floats whose last two bits are the age: half a percent of it is lost.)
             const float rounded = kFewest + (mover ? 0.005 * expected : 0.0);
-            const highp float apart = max(min(min(off.x, off.y), min(off.z, off.w)) - rounded, 0.0) / max(expected, 1e-7);
+            const highp float closest = min(min(off.x, off.y), min(off.z, off.w)), apart = max(closest - rounded, 0.0) / max(expected, 1e-7);
             mediump float same = depth > 0.0 ? 1.0 - smoothstep(0.02, 0.06, apart) : 0.0, fresh = share.y;
             const bool moves = mover;
             if (relit) screen = 0.3; //
@@ -192,39 +191,28 @@ void main() {
                 const mediump vec2 ends = vec2(max(max(deep.x, deep.y), max(deep.z, deep.w)), min(min(deep.x, deep.y), min(deep.z, deep.w))) * (1.0 / max(expected, 1e-9)); // the nearest and the farthest of the four, over the one expected
                 if (of.x > 1.01 * of.y && ends.x < of.x * 1.02 && ends.y >= of.y * 0.98) meets = thin.x * (of.x > 1.01 * of.z && ends.y > of.z * 1.02 ? slides : 1.0);
             }
-#ifndef STILL
-            if (left.x > 0.0) {
-                // What a mover was in front of in the last frame: next to nothing of the history there is this surface's, though one
-                // of the four depths may be, or all of them if the mover is seen through (the card's print over a hand). Only by movers:
-                // elsewhere all is as it was. Behind one that is still there, it goes on being seen through it.
-                const vec4 before_it = textureGather(u_left, vec3(clamp(was * left.xy, vec2(1.0), left.xy - 1.0) * left.zw, float(v_layer)), 3);
-                // (Of the sky what is expected may come out a little below 0: nothing at all, 0, is not in front of that.)
-                bool covered = meets == 0.0 && any(greaterThan(before_it * before_it, vec4((moves ? 1.03 : 1.02) * max(expected, 0.0))));
-                // (That picture is coarse: its texels reach some pixels past what moved. But a solid thing's depth is in the history, in full detail: with nothing nearer
-                // there it was beside. Nearer in some of the four: an edge, or a leaf that comes and goes with the jitter; that history counts on, held to the colors
-                // around it. Only with all of them nearer was this uncovered. Else a seam around all that moves, and grass all over, began anew in each frame.)
-                if (covered && all(greaterThanEqual(before_it, vec4(0.0)))) {
-                    const bvec4 nearer = greaterThan(deep, vec4(1.02 * max(expected, 0.0) + kFewest));
-                    covered = all(nearer);
-                    if (any(nearer) && !covered) same = 0.5 * thin.x, fresh = 0.2;
-                }
-                // (Of a solid thing that lay on this surface, about as deep, the depths do not tell: there the one texel this was in does.)
-                if (!moves && !covered && screen == 0.0 && meets == 0.0) {
-                    const vec4 on_it = texelFetch(u_left, ivec3(clamp(was * left.xy, vec2(0.0), left.xy - 1.0), v_layer), 0);
-                    covered = on_it.w > 0.0 && on_it.z < 1.5 && abs(on_it.w * on_it.w - expected) < 0.02 * expected; // (else a screen)
-                }
-                if (covered) same = 0.0, fresh = 0.8, age = 0u;
+            // What a mover was in front of in the last frame: next to nothing of the history there is this surface's, though one of the four depths may be, or all of them if the
+            // mover is seen through (the card's print over a hand) or lies on this surface. The history says itself where one was. Only by movers: elsewhere all is as it was.
+            const highp float found = off.x == closest ? then.x : off.y == closest ? then.y : off.z == closest ? then.z : then.w;
+            const highp float in_front = max(max(deep.x, deep.y), max(deep.z, deep.w)), behind_all = min(min(deep.x, deep.y), min(deep.z, deep.w));
+            const uint was_there = age_of(found);
+            // (Of what is seen through the depth is that of what is behind it: only if it was there before is the history its own.)
+            if (meets == 0.0 && (through ? was_there != 5u : was_there == 5u && (moves ? behind_all > 1.02 * max(expected, 0.0) + kFewest : found * found > 0.98 * expected - kFewest))) {
+                same = 0.0, fresh = 0.8, age = 0u;
+            } else if (meets == 0.0 && in_front > 1.02 * max(expected, 0.0) + kFewest &&
+                       age_of(deep.x == in_front ? then.x : deep.y == in_front ? then.y : deep.z == in_front ? then.z : then.w) == 5u) {
+                // (Nearer in some of the four only: an edge, or a leaf that comes and goes with the jitter; that history counts on, held to the colors around it. Else a seam
+                // around all that moves, and grass all over, began anew in each frame.)
+                same = 0.5 * thin.x, fresh = 0.2;
             }
-#endif
             same = max(same, meets);
             // What was uncovered a moment ago: each new frame counts for as much as each of those since, not for a tenth. Else that first one, and its steps, stayed for half a second.
             mediump float young = 0.0;
             bool was_laid = false;
             if (age != 0u) {
-                const float least = min(min(off.x, off.y), min(off.z, off.w));
-                age = age_of(off.x == least ? then.x : off.y == least ? then.y : off.z == least ? then.z : then.w);
+                age = was_there;
                 was_laid = age == 6u && share.z < 1.5;
-                age = age >= 5u ? 7u : age + 1u;
+                age = age >= 4u ? 7u : age + 1u;
                 if (age < 7u) young = 1.0 / float(age + 1u);
             }
             const mediump float still = (relit ? 0.0 : 1.0) * (wafts ? fract(motion.z) * same : was_laid ? 0.0 : same) * mix(1.0, motion.w, moving) * trust;
@@ -240,6 +228,7 @@ void main() {
 #endif
     o_color = vec4(share.w > 0.5 ? light : pow(light, vec3(1.0 / 2.2)), 1.0);
 #endif
+    // (That something moves here counts for more than its age: else what it uncovers next was taken for its own.)
     // (What was laid here is gone in the next frame, a spark or the edge of a jet: the history, trusted, showed it for many more.)
-    o_history = vec4(c, aged(depth, wafts && age == 7u ? 6u : age));
+    o_history = vec4(c, aged(depth, mover ? 5u : age < 7u ? age : wafts ? 6u : 7u));
 }
