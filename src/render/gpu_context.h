@@ -119,6 +119,9 @@ struct GpuOptions {
     // Without a headset: a device whose passes may draw several views all the same (VR builds), as one that makes a
     // headset's pipelines ahead of it has to.
     bool multiview = false;
+    // Passes that shade fewer fragments than pixels (SDL_SetGPUShadingRate; VR builds), where the GPU has it. Such a
+    // device has no fragment density maps (DensityMaps, the headset's foveation): Vulkan allows one or the other.
+    bool shading_rate = false;
     // A file the Vulkan device keeps the pipelines it built in, for the next start (the VR
     // builds' SDL: cmake/patches/sdl-main-gpu-pipeline-cache.patch; other builds' SDL ignores it). Empty: none.
     std::string pipeline_cache;

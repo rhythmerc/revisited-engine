@@ -46,7 +46,7 @@ if(NOT SDL3_FOUND)
                      sdl-main-gpu-xr-foveation.patch sdl-main-gpu-render-area.patch
                      sdl-main-gpu-timing.patch sdl-main-gpu-track-buffers.patch
                      sdl-main-gpu-pipeline-cache.patch sdl-main-gpu-depth-input.patch
-                     sdl-main-gpu-density-maps.patch)
+                     sdl-main-gpu-density-maps.patch sdl-main-gpu-shading-rate.patch)
   endif()
   set(GT3R_SDL_PATCH PATCH_COMMAND)
   foreach(_sdl_patch IN LISTS _sdl_patches) # (a command each: PATCHES' own semicolons wouldn't survive here)

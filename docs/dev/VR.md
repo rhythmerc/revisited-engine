@@ -130,6 +130,11 @@ the pass, with what each eye sees (tangents) and how far out the density falls. 
 made when a part, view or level is new, and waited for (the device may read it while a pass is recorded), so a resolution
 that changes should change in steps (`cmake/patches/sdl-main-gpu-density-maps.patch`).
 
+A device made with `GpuOptions::shading_rate` has shading rates in place of density maps (Vulkan allows one or the other):
+`SDL_SetGPUShadingRate(pass, 2, 2)` lets each run of the fragment shader stand for 2 x 2 pixels in the draws that follow, while
+what is covered, and its depth, stay per pixel (`cmake/patches/sdl-main-gpu-shading-rate.patch`). With a depth pass before it,
+what is thin keeps its shape.
+
 **Dynamic resolution.** `render/dynamic_resolution.h` says how large the eyes are drawn so that frames keep up, from each frame's
 own GPU time (`render/gpu_timer.h`) and the size it was drawn at. It is for an app whose size may change at any frame at no
 cost: `Temporal::set_part` with `Session::set_drawn_size`. `set_most` gives the largest and the least size, `set_fixed` how much
