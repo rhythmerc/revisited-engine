@@ -214,7 +214,8 @@ EyeViews Temporal::jittered(const EyeViews& views, const TemporalOptions& option
     // (Sixteen places of Halton's sequence, or about eight for each pixel shown.)
     const unsigned places = std::max(16u, unsigned(8.0f * float(shown_w_) * float(shown_h_) / (float(part_w_) * float(part_h_)) + 0.5f)), i = step_++ % places + 1;
     const float spread = options.spread >= 0 ? options.spread : gpu_.msaa() > 1 ? 0.5f : 1.0f;
-    const float x = (halton(i, 2) - 0.5f) * spread * 2 / float(part_w_), y = (halton(i, 3) - 0.5f) * spread * 2 / float(part_h_);
+    const unsigned block = options.blocks && upscales() ? (i ^ i >> 2) & 3 : 0; // (each of the four places with each quarter of the jitter's own)
+    const float x = ((halton(i, 2) - 0.5f) * spread + float(block == 1 || block == 2)) * 2 / float(part_w_), y = ((halton(i, 3) - 0.5f) * spread + float(block == 1 || block == 3)) * 2 / float(part_h_);
     jitter_[0] = x * float(part_w_) / 2, jitter_[1] = -y * float(part_h_) / 2;
     EyeViews out = views;
     for (Mat4& m : out.view_proj)

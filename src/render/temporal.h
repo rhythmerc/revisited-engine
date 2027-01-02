@@ -41,6 +41,9 @@ struct TemporalOptions {
     float trusted = 4;    // and on the same surface
     float floor = 0.1f;   // and there this much more, of the display's range: a glint this frame missed is kept (less where it is dark around: below a quarter of that range, down to a tenth of this)
     float spread = -1;    // the jitter's reach, of a pixel (below 0: half of one with MSAA, else all of it)
+    // Enlarging: the frame has one color for two pixels by two in places (shading rates). The jitter then moves it by whole pixels, too, so that
+    // those blocks lie elsewhere from frame to frame: else an edge within a surface stays in steps of their size, however many frames are blended.
+    bool blocks = false;
     // How fast a sample's weight falls with its distance from the pixel's middle: higher is sharper. Lower
     // is steadier: an edge steps less from pixel to pixel as the head moves. 12 was chosen in a headset, with no RCAS.
     float fall = 12;

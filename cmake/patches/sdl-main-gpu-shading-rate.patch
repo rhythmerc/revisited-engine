@@ -2,9 +2,10 @@ Shading rates (needs sdl-main-gpu-density-maps.patch and those before it):
 - SDL_SetGPUShadingRate sets how many pixels share a run of the fragment shader in a render pass's next draws
   (VK_KHR_fragment_shading_rate, as dynamic state of every pipeline).
 - SDL_PROP_GPU_DEVICE_CREATE_SHADING_RATE_BOOLEAN asks for a device that has them; it has no fragment density maps.
+- A vertex shader may set it for each triangle, where the device can (SDL_PROP_GPU_DEVICE_TRIANGLE_SHADING_RATE_BOOLEAN).
 
 diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
-index e51076f..8a61e47 100644
+index e51076f..d903d60 100644
 --- a/include/SDL3/SDL_gpu.h
 +++ b/include/SDL3/SDL_gpu.h
 @@ -2416,6 +2416,15 @@ extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDeviceWithProperties(
@@ -23,12 +24,21 @@ index e51076f..8a61e47 100644
  #define SDL_PROP_GPU_DEVICE_CREATE_XR_ENABLE_BOOLEAN                            "SDL.gpu.device.create.xr.enable"
  #define SDL_PROP_GPU_DEVICE_CREATE_XR_INSTANCE_POINTER                          "SDL.gpu.device.create.xr.instance_out"
  #define SDL_PROP_GPU_DEVICE_CREATE_XR_SYSTEM_ID_POINTER                         "SDL.gpu.device.create.xr.system_id_out"
-@@ -3758,6 +3767,27 @@ extern SDL_DECLSPEC bool SDLCALL SDL_UseGPURenderPassDepthInput(SDL_GPUCommandBu
+@@ -3758,6 +3767,36 @@ extern SDL_DECLSPEC bool SDLCALL SDL_UseGPURenderPassDepthInput(SDL_GPUCommandBu
   */
  extern SDL_DECLSPEC bool SDLCALL SDL_ReadGPURenderPassDepth(SDL_GPURenderPass *render_pass);
  
 +/** Defined where SDL_SetGPUShadingRate is (the shading rate patch). */
 +#define SDL_GPU_SHADING_RATE 1
++
++/**
++ * True when vertex shaders may set how many pixels share a fragment for each
++ * triangle, by its provoking corner (gl_PrimitiveShadingRateEXT). The larger
++ * of that and SDL_SetGPUShadingRate's counts, each way.
++ *
++ * \since This property is available in the shading rate patch.
++ */
++#define SDL_PROP_GPU_DEVICE_TRIANGLE_SHADING_RATE_BOOLEAN "SDL.gpu.device.triangle_shading_rate"
 +
 +/**
 + * Sets how many pixels share one run of the fragment shader in the draws that
@@ -122,7 +132,7 @@ index d2900d9..493b1ea 100644
      bool (*UseRenderPassDepthInput)(
          SDL_GPUCommandBuffer *commandBuffer);
 diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
-index d04c4f3..00cad12 100644
+index d04c4f3..d0919c1 100644
 --- a/src/gpu/vulkan/SDL_gpu_vulkan.c
 +++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
 @@ -91,6 +91,9 @@ typedef struct VulkanExtensions
@@ -135,16 +145,17 @@ index d04c4f3..00cad12 100644
  } VulkanExtensions;
  
  // Defines
-@@ -1240,6 +1243,8 @@ struct VulkanRenderer
+@@ -1240,6 +1243,9 @@ struct VulkanRenderer
      VulkanExtensions supports;
      bool supportsDebugUtils;
      bool multiviewEnabled; // the device was created with the Vulkan 1.1 multiview feature
 +    bool shadingRateWanted;  // SDL_PROP_GPU_DEVICE_CREATE_SHADING_RATE_BOOLEAN
 +    bool shadingRateEnabled; // VK_KHR_fragment_shading_rate enabled: every pipeline has its rate as dynamic state
++    bool primitiveShadingRateEnabled; // vertex shaders may set it for a triangle, too
      bool fragmentDensityMapEnabled; // VK_EXT_fragment_density_map enabled (SDL_UseGPUXRFragmentDensityMap)
      bool supportsColorspace;
      bool supportsPhysicalDeviceProperties2;
-@@ -6819,7 +6824,8 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
+@@ -6819,7 +6825,8 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
          VK_DYNAMIC_STATE_VIEWPORT,
          VK_DYNAMIC_STATE_SCISSOR,
          VK_DYNAMIC_STATE_BLEND_CONSTANTS,
@@ -154,7 +165,7 @@ index d04c4f3..00cad12 100644
      };
      VkPipelineDynamicStateCreateInfo dynamicStateCreateInfo;
  
-@@ -6856,7 +6862,7 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
+@@ -6856,7 +6863,7 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
      dynamicStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
      dynamicStateCreateInfo.pNext = NULL;
      dynamicStateCreateInfo.flags = 0;
@@ -163,7 +174,7 @@ index d04c4f3..00cad12 100644
      dynamicStateCreateInfo.pDynamicStates = dynamicStates;
  
      // Shader stages
-@@ -8398,6 +8404,17 @@ static void VULKAN_INTERNAL_PushUniformData(
+@@ -8398,6 +8405,21 @@ static void VULKAN_INTERNAL_PushUniformData(
      }
  }
  
@@ -174,14 +185,18 @@ index d04c4f3..00cad12 100644
 +{
 +    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
 +    const VkExtent2D size = { width, height };
-+    const VkFragmentShadingRateCombinerOpKHR keep[2] = { VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR };
-+    vulkanCommandBuffer->renderer->vkCmdSetFragmentShadingRateKHR(vulkanCommandBuffer->commandBuffer, &size, keep);
++    // (A triangle's own is 1 x 1 where the vertex shader sets none: so the larger of the two)
++    const VkFragmentShadingRateCombinerOpKHR combined[2] = {
++        vulkanCommandBuffer->renderer->primitiveShadingRateEnabled ? VK_FRAGMENT_SHADING_RATE_COMBINER_OP_MAX_KHR : VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
++        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR
++    };
++    vulkanCommandBuffer->renderer->vkCmdSetFragmentShadingRateKHR(vulkanCommandBuffer->commandBuffer, &size, combined);
 +}
 +
  static void VULKAN_BeginRenderPassWithViews(
      SDL_GPUCommandBuffer *commandBuffer,
      const SDL_GPUColorTargetInfo *colorTargetInfos,
-@@ -8660,6 +8677,10 @@ static void VULKAN_BeginRenderPassWithViews(
+@@ -8660,6 +8682,10 @@ static void VULKAN_BeginRenderPassWithViews(
          vulkanCommandBuffer,
          &defaultScissor);
  
@@ -192,7 +207,7 @@ index d04c4f3..00cad12 100644
      defaultBlendConstants.r = 1.0f;
      defaultBlendConstants.g = 1.0f;
      defaultBlendConstants.b = 1.0f;
-@@ -12065,7 +12086,7 @@ static inline Uint8 CheckDeviceExtensions(
+@@ -12065,7 +12091,7 @@ static inline Uint8 CheckDeviceExtensions(
          supports->ext = 1;                   \
      }
          CHECK(KHR_swapchain)
@@ -201,7 +216,7 @@ index d04c4f3..00cad12 100644
  #undef CHECK
      }
  
-@@ -12083,7 +12104,9 @@ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
+@@ -12083,7 +12109,9 @@ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
          supports->MSFT_layered_driver +
          supports->EXT_texture_compression_astc_hdr +
          supports->EXT_full_screen_exclusive +
@@ -212,7 +227,7 @@ index d04c4f3..00cad12 100644
  }
  
  static inline void CreateDeviceExtensionArray(
-@@ -12103,6 +12126,8 @@ static inline void CreateDeviceExtensionArray(
+@@ -12103,6 +12131,8 @@ static inline void CreateDeviceExtensionArray(
      CHECK(EXT_texture_compression_astc_hdr)
      CHECK(EXT_full_screen_exclusive)
      CHECK(EXT_fragment_density_map)
@@ -221,7 +236,7 @@ index d04c4f3..00cad12 100644
  #undef CHECK
  }
  
-@@ -13450,6 +13475,15 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+@@ -13450,6 +13480,15 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
      deviceCreateInfo.ppEnabledLayerNames = NULL;
  
      // Create the list of device extensions to enable (internal extension + opt-in extensions)
@@ -237,15 +252,35 @@ index d04c4f3..00cad12 100644
      extensionCount = GetDeviceExtensionCount(
          &renderer->supports);
  
-@@ -13550,6 +13584,18 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+@@ -13550,6 +13589,38 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
          last->pNext = (VkBaseOutStructure *)&densityMapFeatures;
      }
  
 +    VkPhysicalDeviceFragmentShadingRateFeaturesKHR shadingRateFeatures;
 +    if (renderer->shadingRateEnabled) {
++        if (renderer->vkGetPhysicalDeviceFeatures2 && renderer->vkGetPhysicalDeviceProperties2KHR) {
++            VkPhysicalDeviceFragmentShadingRateFeaturesKHR has;
++            VkPhysicalDeviceFragmentShadingRatePropertiesKHR can;
++            VkPhysicalDeviceFeatures2 all;
++            VkPhysicalDeviceProperties2 properties;
++            SDL_zero(has);
++            SDL_zero(can);
++            SDL_zero(all);
++            SDL_zero(properties);
++            has.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR;
++            can.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR;
++            all.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++            all.pNext = &has;
++            properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++            properties.pNext = &can;
++            renderer->vkGetPhysicalDeviceFeatures2(renderer->physicalDevice, &all);
++            renderer->vkGetPhysicalDeviceProperties2KHR(renderer->physicalDevice, &properties);
++            renderer->primitiveShadingRateEnabled = has.primitiveFragmentShadingRate && can.fragmentShadingRateNonTrivialCombinerOps;
++        }
 +        SDL_zero(shadingRateFeatures);
 +        shadingRateFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR;
 +        shadingRateFeatures.pipelineFragmentShadingRate = VK_TRUE;
++        shadingRateFeatures.primitiveFragmentShadingRate = renderer->primitiveShadingRateEnabled;
 +        VkBaseOutStructure *last = (VkBaseOutStructure *)&deviceCreateInfo;
 +        while (last->pNext != NULL) {
 +            last = last->pNext;
@@ -256,7 +291,15 @@ index d04c4f3..00cad12 100644
  #ifdef HAVE_GPU_OPENXR
      if (renderer->xrInstance) {
          XrResult xrResult;
-@@ -14476,6 +14522,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+@@ -14369,6 +14440,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+     SDL_SetNumberProperty(renderer->props, SDL_PROP_GPU_DEVICE_MAX_VIEWS_NUMBER, renderer->multiviewEnabled ? VULKAN_MAX_VIEWS : 1);
+     renderer->fragmentDensityMapEnabled = renderer->supports.EXT_fragment_density_map != 0;
+     SDL_SetBooleanProperty(renderer->props, SDL_PROP_GPU_DEVICE_FRAGMENT_DENSITY_MAP_BOOLEAN, renderer->fragmentDensityMapEnabled);
++    SDL_SetBooleanProperty(renderer->props, SDL_PROP_GPU_DEVICE_TRIANGLE_SHADING_RATE_BOOLEAN, renderer->primitiveShadingRateEnabled);
+     if (renderer->fragmentDensityMapEnabled && renderer->vkGetPhysicalDeviceProperties2KHR) {
+         VkPhysicalDeviceFragmentDensityMapPropertiesEXT densityProperties;
+         VkPhysicalDeviceProperties2KHR deviceProperties;
+@@ -14476,6 +14548,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
          }
      }
  
@@ -264,7 +307,7 @@ index d04c4f3..00cad12 100644
      if (!VULKAN_INTERNAL_CreateLogicalDevice(renderer, &features)) {
          SET_STRING_ERROR("Failed to create logical device!");
          SDL_free(renderer);
-@@ -14489,6 +14536,9 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+@@ -14489,6 +14562,9 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
      ASSIGN_DRIVER(VULKAN)
      result->BeginRenderPassWithViews = VULKAN_BeginRenderPassWithViews;
      result->UseRenderPassArea = VULKAN_UseRenderPassArea;
